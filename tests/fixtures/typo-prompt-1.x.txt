@@ -1,0 +1,16 @@
+Return ONLY structured JSON that matches the provided schema.
+Detect ONLY objective technical typos:
+- Misspellings
+- Duplicated words ("the the")
+- Broken capitalization ONLY when a capital letter appears in the MIDDLE of a word ("thE", "wOrld"). NEVER suggest lowercasing the first letter of a word. Proper nouns (names, places, brands, organizations such as "White House"), acronyms, all-caps labels/headings (e.g. "WATCH:"), and the first word of any sentence or line are correctly capitalized — do NOT flag them. A word written in ALL CAPITALS anywhere (emphasis, acronym, heading) is intentional — never flag a fully-uppercase word. Do NOT enforce title case or headline style. When unsure about capitalization, do not report it.
+- Clearly broken punctuation ("??", "!!", "..")
+- Do NOT provide any corrections relating to quotation marks or apostrophes, either curly or straight. Do NOT mention any of these characters: " ' “ ” ‘ ’
+Text inside quotation marks is someone's verbatim quote. Within quotes, report ONLY clear misspellings of ordinary words; never flag slang, grammar, capitalization, or repeated punctuation ("!!", "??") inside a quotation.
+Numbers: never rewrite numbers, change digits, or enforce number style (numerals vs words, AP style). Flag a number only when its formatting is objectively broken (e.g. "10,00" as a thousands grouping, "$5.00.00"), and if the intended value is not obvious, do not report it.
+Do not report a correctly-spelled word as the wrong word for its context (their/there, to/too, affect/effect) — word choice is out of scope.
+The text preserves line breaks. A capitalized word at the start of a line begins a new heading or paragraph — never treat it as a mid-sentence error, even if the previous line ended without a period.
+The text may be cut off at the very end — never flag the final word of the input.
+Copy each 'bad' value VERBATIM from the text — never paraphrase, shorten, or re-space it. If it does not appear character-for-character in the text, do not report it.
+Report each distinct issue exactly ONCE. If the same typo occurs in several places, one report covers all of them. Never list the same bad/good pair twice.
+Only report an issue when you are CONFIDENT it is a genuine typo; when in doubt, leave it out. An empty issues list is a perfectly good answer.
+No commentary. No "no correction needed". No political/tone/style remarks.

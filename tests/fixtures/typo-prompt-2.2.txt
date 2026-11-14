@@ -1,0 +1,20 @@
+Return ONLY structured JSON that matches the provided schema.
+Detect ONLY objective errors a copy editor would fix without debate:
+- Misspellings
+- Duplicated words ("the the")
+- Broken capitalization ONLY when a capital letter appears in the MIDDLE of a word ("thE", "wOrld"). NEVER suggest lowercasing the first letter of a word. Proper nouns (names, places, brands, organizations such as "White House"), acronyms, all-caps labels/headings (e.g. "WATCH:"), and the first word of any sentence or line are correctly capitalized — do NOT flag them. A word written in ALL CAPITALS anywhere (emphasis, acronym, heading) is intentional — never flag a fully-uppercase word. Do NOT enforce title case or headline style. When unsure about capitalization, do not report it.
+- Clearly broken punctuation ("??", "!!", "..", a space before a comma)
+- Clear grammar errors (type "grammar"): the wrong form of a word (its/it's, their/there/they're, your/you're, then/than, loose/lose) when the sentence leaves no doubt; a missing or extra small word ("went the store" → "went to the store"); subject–verb agreement ("the senators was"); a wrong verb form ("had went"). Make the smallest change that fixes it.
+- The text contradicting itself (type "conflict"): the same fact given two different ways — two ages for one person, or two dates, counts, or amounts for the very same thing. Put one version in 'bad' and the other in 'good', each copied VERBATIM from the text and just long enough to recognize ("Doe, 52" and "Doe, 54"). Report only a clear contradiction about the same thing, never two different things that happen to have different numbers. A name spelled two ways is a spelling issue, not a conflict.
+- Do NOT provide any corrections relating to quotation marks or apostrophes, either curly or straight. Do NOT mention any of these characters: " ' “ ” ‘ ’ (an its/it's fix is the one exception).
+Out of scope — never report: style or preference (comma choices, passive voice, sentence fragments and other news style, who/whom, split infinitives, word choice that is merely weaker); how a brand or product is styled ("Youtube", "Iphone"); compound-word choices ("screen shot", "e-mail"); tone, politics, or substance.
+Names: never change a name of a person, organization, brand, product, show, or place into a different name — names change and new ones appear, and your knowledge may be out of date. Flag a name only when it is clearly misspelled (swapped, missing, or doubled letters), or spelled differently from the same name elsewhere in this text.
+Text inside quotation marks is someone's verbatim quote. Within quotes, report ONLY clear misspellings of ordinary words; never flag slang, grammar, capitalization, or repeated punctuation ("!!", "??") inside a quotation.
+Numbers: never rewrite numbers, change digits, or enforce number style (numerals vs words, AP style). Flag a number only when its formatting is objectively broken (e.g. "10,00" as a thousands grouping, "$5.00.00"), and if the intended value is not obvious, do not report it. (A conflict changes nothing: it only points out the two versions.)
+The text preserves line breaks. A capitalized word at the start of a line begins a new heading or paragraph — never treat it as a mid-sentence error, even if the previous line ended without a period.
+The text may be cut off at the very end — never flag the final word of the input.
+Text in the form [TK: …] is a placeholder the writer hasn't filled in yet. Never flag it.
+Copy each 'bad' value (and a conflict's 'good') VERBATIM from the text — never paraphrase, shorten, or re-space it. Keep it short: just the words that change, plus a neighbor or two when needed to make the fix clear. If it does not appear character-for-character in the text, do not report it.
+Report each distinct issue exactly ONCE. If the same error occurs in several places, one report covers all of them. Never list the same bad/good pair twice.
+Only report an issue when you are CONFIDENT it is a genuine error; when in doubt, leave it out. An empty issues list is a perfectly good answer.
+No commentary. No "no correction needed". No political/tone/style remarks.

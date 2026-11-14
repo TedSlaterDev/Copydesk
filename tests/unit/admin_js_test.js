@@ -1,0 +1,741 @@
+/**
+ * ogm-eqa-admin.js (2.0.0; 2.1.0 adds Copy, the blanks line and the save
+ * watch) — the Copydesk box — run for real against a small
+ * jQuery stand-in with a fake clock:
+ * - One click: a start request, then typos and notes as two requests sent
+ *   side by side; each section fills in when its own part finishes.
+ * - Reused / skipped parts send nothing; the per-post limit (429) shows a
+ *   line and keeps the button off until the retry time.
+ * - A proxy that gives up (timeout, 0, 503, 504, 524) or an OpenAI
+ *   background job → free status checks until the result is stored; status
+ *   never "finishes" a part whose own request is still open.
+ * - A host kill (502) frees that part's lock with the check id; the other
+ *   part is unaffected.
+ * - A part still running when the page loads is picked up.
+ * Run: node tests/unit/admin_js_test.js   (or bash tests/run.sh)
+ */
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const SRC = fs.readFileSync(process.env.EQA_SRC || path.join(__dirname, '..', '..', 'ogm-eqa-admin.js'), 'utf8');
+let pass = 0, fail = 0;
+function check(ok, label, detail) {
+  if (ok) { pass++; return; }
+  fail++; console.log('FAIL: ' + label + (detail !== undefined ? ' — ' + JSON.stringify(detail) : ''));
+}
+
+/* ---- A tiny DOM: elements with explicit find() maps, and collections. ---- */
+const CHAIN = ['text', 'html', 'addClass', 'removeClass', 'toggleClass', 'prop', 'attr', 'data', 'each', 'find', 'closest', 'empty', 'append', 'val', 'css', 'trigger'];
+class El {
+  constructor(cls, attrs) {
+    this.cls = new Set(cls ? [cls] : []); this.attrs = attrs || {}; this.map = {}; this.store = {};
+    this.texts = []; this.htmlVal = ''; this.props = {}; this.propLog = []; this.parent = null;
+  }
+  get length() { return 1; }
+  find(sel) { const v = this.map[sel]; return v ? (typeof v === 'function' ? v() : v) : new Coll([]); }
+  closest(sel) { let p = this; while (p) { if (p.cls.has(sel.replace(/^\./, ''))) return p; p = p.parent; } return new Coll([]); }
+  text(v) { if (v === undefined) return this.texts[this.texts.length - 1] || ''; this.texts.push(String(v)); return this; }
+  html(v) { if (v === undefined) return this.htmlVal; this.htmlVal = v; return this; }
+  attr(k, v) { if (v === undefined) return this.attrs[k]; this.attrs[k] = v; return this; }
+  data(k, v) { if (v !== undefined) { this.store[k] = v; return this; } return k in this.store ? this.store[k] : this.attrs['data-' + k]; }
+  prop(k, v) { if (v === undefined) return this.props[k]; this.props[k] = v; this.propLog.push([k, v]); return this; }
+  addClass(c) { this.cls.add(c); return this; }
+  removeClass(c) { this.cls.delete(c); return this; }
+  toggleClass(c, on) { on ? this.cls.add(c) : this.cls.delete(c); return this; }
+  hasClass(c) { return this.cls.has(c); }
+  each(fn) { fn.call(this, 0, this); return this; }
+  empty() { return this; } append() { return this; } val() { return ''; } css() { return this; }
+  trigger(ev) { (this.triggered = this.triggered || []).push(ev); return this; }
+  get() { return this; }
+}
+class Coll {
+  constructor(els) { this.els = els; }
+  get length() { return this.els.length; }
+  each(fn) { this.els.forEach((e, i) => fn.call(e, i, e)); return this; }
+}
+for (const m of CHAIN) {
+  if (Coll.prototype[m]) continue;
+  Coll.prototype[m] = function (...a) {
+    if (!this.els.length) return (m === 'text' || m === 'html' || m === 'attr' || m === 'data' || m === 'prop' || m === 'val') && a.length < (m === 'text' || m === 'html' || m === 'val' ? 1 : 2) ? undefined : this;
+    const r = this.els.map((e) => e[m](...a));
+    return r[0] === this.els[0] ? this : r[0];
+  };
+}
+Coll.prototype.hasClass = function (c) { return this.els.some((e) => e.hasClass(c)); };
+Coll.prototype.get = function (i) { return i === undefined ? this.els : this.els[i]; };
+
+/**
+ * A notes body that, like the browser, gets new elements each time its HTML
+ * is set (2.6.1): a card's Copy button, then the "More suggestions" fold and
+ * its summary. body.kids holds the current ones.
+ */
+function liveBody(sec) {
+  const body = sec.bodyEl;
+  const build = () => {
+    const det = new El('ogm-eqa-more'), sum = new El('ogm-eqa-more-toggle'), copy = new El('ogm-eqa-copy');
+    for (const el of [sum, copy]) { el.focused = 0; el.focus = function () { this.focused++; DOC.activeElement = this; }; }
+    body.map['details.ogm-eqa-more'] = det;
+    body.map['summary, button, a[href]'] = new Coll([copy, sum]);
+    body.kids = { det, sum, copy };
+  };
+  const set = body.html.bind(body);
+  body.html = function (v) { if (v === undefined) return set(); set(v); build(); return this; };
+  build();
+  return body;
+}
+
+/** The box as render_meta_box prints it. parts: which sections exist; pending: sections with data-pending. */
+function makeBox(opts) {
+  opts = opts || {};
+  const parts = opts.parts || ['typos', 'notes'];
+  const box = new El('ogm-eqa-box', { 'data-post-id': 42 });
+  const btn = new El('ogm-eqa-check', opts.retryIn ? { 'data-retry-in': String(opts.retryIn) } : {});
+  if (opts.retryIn) btn.props.disabled = true;
+  const spin = new El('spinner');
+  const status = new El('ogm-eqa-status');
+  const limit = new El('ogm-eqa-limit');
+  limit.props.hidden = !opts.retryIn;
+  const blanks = new El('ogm-eqa-blanks');
+  blanks.props.hidden = true;
+  if (opts.retryIn) limit.texts.push(opts.limitText || 'This post was checked 3 times in the last 20 minutes. You can check it again at 3:40 pm.');
+  const secs = {};
+  for (const p of parts) {
+    const s = new El('ogm-eqa-section', Object.assign({ 'data-part': p }, (opts.pending || []).includes(p) ? { 'data-pending': '1' } : {}));
+    s.parent = box;
+    s.statusEl = new El('ogm-eqa-section-status'); s.bodyEl = new El('ogm-eqa-section-body'); s.doneEl = new El('ogm-eqa-section-done');
+    s.badgeEl = new El('ogm-eqa-section-badge'); s.map['.ogm-eqa-section-badge'] = s.badgeEl; // 2.6.0: the pill in the title
+    s.bodyEl.htmlVal = '<p class="ogm-eqa-empty">Not checked yet.</p>';
+    s.map['.ogm-eqa-section-status'] = s.statusEl; s.map['.ogm-eqa-section-body'] = s.bodyEl; s.map['.ogm-eqa-section-done'] = s.doneEl;
+    secs[p] = s;
+    box.map['.ogm-eqa-section[data-part="' + p + '"]'] = s;
+  }
+  for (const e of [btn, spin, status, limit, blanks]) e.parent = box;
+  Object.assign(box.map, {
+    '.ogm-eqa-check': btn, '.ogm-eqa-actions .spinner': spin, '.ogm-eqa-status': status, '.ogm-eqa-limit': limit, '.ogm-eqa-blanks': blanks,
+    '.ogm-eqa-section-status': () => new Coll(Object.values(secs).map((s) => s.statusEl)),
+    '.ogm-eqa-section[data-pending="1"]': () => new Coll(Object.values(secs).filter((s) => s.attrs['data-pending'] === '1')),
+  });
+  return { box, btn, spin, status, limit, blanks, secs };
+}
+
+/**
+ * A note with suggested wording, as render_notes_html prints it: the Copy
+ * button inside the wording (a 2.1–2.4 note), or with head = true in the
+ * note's top line (2.6.0's paragraphs to add).
+ */
+function makeWording(page, text, head) {
+  const note = new El('ogm-eqa-note');
+  const top = new El('ogm-eqa-note-head');
+  const wrap = new El('ogm-eqa-note-wording');
+  const textEl = new El('ogm-eqa-note-wording-text');
+  const btn = new El('ogm-eqa-copy', { 'aria-label': 'Copy suggested wording' });
+  textEl.texts.push(text); btn.texts.push('Copy');
+  note.map['.ogm-eqa-note-wording-text'] = textEl;
+  wrap.map['.ogm-eqa-note-wording-text'] = textEl;
+  note.parent = page.secs.notes; top.parent = note; wrap.parent = note; textEl.parent = wrap;
+  btn.parent = head ? top : wrap;
+  return { note, wrap, textEl, btn };
+}
+
+/* ---- jQuery stand-in. Replies are queued per action; { hold: true } waits for release(). ---- */
+function makeEnv(replies, boxOpts, win, extra) {
+  extra = extra || {};
+  for (const k of Object.keys(DOC)) delete DOC[k];
+  Object.assign(DOC, extra.doc || {});
+  const page = makeBox(boxOpts);
+  const handlers = {};
+  const calls = [];
+  const held = [];
+  const clock = { now: 1_800_000_000_000, timers: [], seq: 0 };
+  const doc = { on(ev, sel, fn) { if (typeof sel === 'function') { fn = sel; sel = ''; } handlers[ev + ' ' + sel] = fn; return doc; } };
+  function $(x) {
+    if (typeof x === 'function') { x($); return; }
+    if (x === DOC) return doc;
+    if (x instanceof El || x instanceof Coll) return x;
+    if (x === '.ogm-eqa-box') return new Coll([page.box]);
+    return new Coll([]);
+  }
+  $.trim = (s) => String(s == null ? '' : s).trim();
+  $.inArray = (v, a) => a.indexOf(v);
+  $.isArray = Array.isArray;
+  $.isEmptyObject = (o) => Object.keys(o).length === 0;
+  $.extend = (...a) => Object.assign(...a);
+  $.each = (o, fn) => {
+    if (Array.isArray(o)) { for (let i = 0; i < o.length; i++) if (fn.call(o[i], i, o[i]) === false) break; }
+    else { for (const k of Object.keys(o)) if (fn.call(o[k], k, o[k]) === false) break; }
+    return o;
+  };
+  function deferred() {
+    return { done(cb) { this.d = cb; return this; }, fail(cb) { this.f = cb; return this; }, always(cb) { this.a = cb; return this; } };
+  }
+  function settle(d, reply) {
+    if (reply.done !== undefined) { d.d && d.d(reply.done); }
+    else { d.f && d.f(reply.xhr || {}, reply.textStatus || 'error'); }
+    d.a && d.a();
+  }
+  $.ajax = (o) => {
+    const data = o.data;
+    calls.push(Object.assign({ _timeout: o.timeout }, data));
+    const q = replies[data.action] || [];
+    const reply = q.shift() || { xhr: { status: 500, responseText: 'no reply scripted' } };
+    const d = deferred();
+    if (reply.hold) held.push({ action: data.action, d });
+    else queueMicrotask(() => settle(d, reply));
+    return d;
+  };
+  $.post = (url, data) => $.ajax({ url, data });
+  const sandbox = {
+    jQuery: $, document: DOC, console,
+    OGM_EQA: { ajax_url: '/ajax', check_nonce: 'cn', refresh_nonce: 'rn' },
+    Date: { now: () => clock.now },
+    setTimeout: (fn, ms) => { const id = ++clock.seq; clock.timers.push({ id, at: clock.now + (ms || 0), fn }); return id; },
+    clearTimeout: (id) => { clock.timers = clock.timers.filter((t) => t.id !== id); },
+  };
+  if (win) sandbox.window = win, sandbox.wp = win.wp;
+  if (extra.navigator) sandbox.navigator = extra.navigator;
+  vm.runInNewContext(SRC, sandbox);
+  const flush = () => new Promise((r) => setImmediate(r));
+  const env = {
+    page, handlers, calls, held, clock,
+    posts: () => calls.map((c) => c.action),
+    async click() { handlers['click .ogm-eqa-check'].call(page.btn, { preventDefault() {} }); await flush(); },
+    async release(action, reply) {
+      const i = held.findIndex((h) => h.action === action);
+      const h = held.splice(i, 1)[0];
+      settle(h.d, reply); await flush();
+    },
+    /** Advance the fake clock by ms, running timers as they come due. */
+    async run(ms) {
+      const end = clock.now + ms;
+      await flush();
+      for (;;) {
+        clock.timers.sort((a, b) => a.at - b.at || a.id - b.id);
+        const t = clock.timers[0];
+        if (!t || t.at > end) break;
+        clock.timers.shift();
+        clock.now = Math.max(clock.now, t.at);
+        t.fn();
+        await flush();
+      }
+      clock.now = end;
+    },
+    async copy(w) { handlers['click .ogm-eqa-copy'].call(w.btn, { preventDefault() {} }); await flush(); await flush(); },
+    say: (p) => page.secs[p].statusEl.text(),
+    body: (p) => page.secs[p].bodyEl.html(),
+    badge: (p) => page.secs[p].badgeEl.html(),
+  };
+  return env;
+}
+const DOC = {};
+
+const ID = 'a'.repeat(32);
+const START = (parts, extra) => ({ done: { success: true, data: Object.assign({ check_id: ID, parts, messages: {}, state: { limit: { limited: false, used: 1, max: 3 } } }, extra || {}) } });
+const TYPOS = { done: { success: true, data: { status: 'issues', issues: 2, badge: '<span class="ogm-eqa-badge ogm-eqa-badge-bad">2 to fix</span>', html: '<span>2 to fix</span><ol></ol>' } } };
+const NOTES = { done: { success: true, data: { status: 'done', count: 3, html: '<ul class="ogm-eqa-notes"></ul>' } } };
+const WORKING_T = 'Checking typos and grammar…';
+const WORKING_N = 'Writing notes… this can take up to a minute.';
+
+(async () => {
+  /* ============================================== a full, normal check === */
+  let e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] });
+  check(e.page.btn.prop('disabled') === false && e.page.limit.prop('hidden') === true, 'load: button on, no limit line');
+  await e.click();
+  check(JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_typos', 'ogm_eqa_check_notes']), 'click: start, then both parts sent side by side (neither waits for the other)', e.posts());
+  const [st, tp, np] = e.calls;
+  check(st.nonce === 'cn' && st.post_id === 42 && st.check_id === undefined, 'start: nonce + post id');
+  check(tp.check_id === ID && np.check_id === ID && tp.nonce === 'cn' && tp.post_id === 42, 'parts: carry the check id');
+  check(tp._timeout === 210000 && np._timeout === 210000 && st._timeout === 30000, 'parts wait long enough for a direct request; start 30 s');
+  check(e.say('typos') === WORKING_T && e.say('notes') === WORKING_N && e.page.secs.typos.hasClass('is-running') && e.page.btn.prop('disabled') === true && e.page.spin.hasClass('is-active'), 'while running: both sections say so; button off, spinner on');
+  await e.release('ogm_eqa_check_notes', NOTES);
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.say('notes') === '' && !e.page.secs.notes.hasClass('is-running'), 'notes finished first: shown at once');
+  check(e.say('typos') === WORKING_T && e.page.btn.prop('disabled') === true, '…while typos are still running (button stays off)');
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false && !e.page.spin.hasClass('is-active'), 'both done: button back, spinner off');
+  check(e.badge('typos') === TYPOS.done.data.badge && e.badge('notes') === '', 'both done (2.6.0): the typos pill set in its title; a reply without one leaves the notes title alone', [e.badge('typos'), e.badge('notes')]);
+  await e.run(60000);
+  check(e.posts().length === 3, 'nothing polled once both parts answered', e.posts());
+
+  // Clicking again while a check is running does nothing.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }), START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] });
+  await e.click();
+  e.page.btn.props.disabled = false; // even if the button were somehow on
+  await e.click();
+  check(e.posts().filter((a) => a === 'ogm_eqa_check').length === 1, 'a second click mid-check starts nothing');
+
+  // The start request is in flight: a second click is ignored too.
+  e = makeEnv({ ogm_eqa_check: [{ hold: true }] });
+  await e.click();
+  e.page.btn.props.disabled = false;
+  await e.click();
+  check(e.posts().length === 1, 'a second click while the start request is open starts nothing');
+
+  /* ============================================= reuse / off / short === */
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' }, { state: { typos: { status: 'clean', html: '<span>Clean</span>' }, limit: null } })], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  check(JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_notes']), 'typos reused: no typos request', e.posts());
+  check(e.body('typos') === '<span>Clean</span>' && e.say('typos') === 'Unchanged since the last check — no new request needed.', 'typos reused: the stored result, and why nothing was sent');
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false, 'notes ran alongside');
+
+  e = makeEnv({ ogm_eqa_check: [{ done: { success: true, data: { check_id: '', parts: { typos: 'reuse', notes: 'off' }, messages: {}, state: { typos: { html: '<span>Clean</span>' }, notes: null } } } }] }, { parts: ['typos'] });
+  await e.click();
+  check(e.posts().length === 1 && e.body('typos') === '<span>Clean</span>' && e.page.btn.prop('disabled') === false && !e.page.spin.hasClass('is-active'), 'notes off, typos reused: nothing sent, button back at once');
+
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'short' }, { messages: { notes: 'There isn’t enough here to review yet.' } })], ogm_eqa_check_typos: [TYPOS] });
+  await e.click();
+  check(e.say('notes') === 'There isn’t enough here to review yet.' && !e.page.secs.notes.statusEl.hasClass('is-error') && e.posts().length === 2, 'short post: the reason under Notes, no notes request');
+
+  /* ====================================================== refusals === */
+  e = makeEnv({ ogm_eqa_check: [{ done: { success: false, data: { message: 'Copydesk doesn’t check password-protected posts.' } } }] });
+  await e.click();
+  check(e.page.status.text() === 'Copydesk doesn’t check password-protected posts.' && e.page.status.hasClass('is-error') && e.posts().length === 1 && e.page.btn.prop('disabled') === false, 'start refused: message, button back');
+  e = makeEnv({ ogm_eqa_check: [{ xhr: { status: 403, responseText: '-1' } }] });
+  await e.click();
+  check(e.page.status.text().indexOf('session expired') !== -1 && e.page.btn.prop('disabled') === false, 'start: expired nonce → reload message');
+  e = makeEnv({ ogm_eqa_check: [{ xhr: { status: 0 }, textStatus: 'error' }] });
+  await e.click();
+  check(e.page.status.text() === 'Could not reach the server. Please try again.', 'start: network failure');
+  // A refusal clears the previous check's messages.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }), { done: { success: false, data: { message: 'Save the post first.' } } }], ogm_eqa_check_typos: [{ done: { success: false, data: { message: 'Typos failed.' } } }], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  check(e.say('typos') === 'Typos failed.' && e.page.secs.typos.statusEl.hasClass('is-error'), 'part refused (200): its message, as an error');
+  await e.click();
+  check(e.say('typos') === '' && !e.page.secs.typos.statusEl.hasClass('is-error'), 'the next click clears the old part messages');
+
+  /* ========================================================= limit === */
+  const LIM = { limited: true, used: 3, max: 3, retry_in: 120, message: 'This post was checked 3 times in the last 20 minutes. You can check it again at 3:40 pm.' };
+  e = makeEnv({ ogm_eqa_check: [{ xhr: { status: 429, responseJSON: { success: false, data: LIM } } }] });
+  await e.click();
+  check(e.page.limit.prop('hidden') === false && e.page.limit.text() === LIM.message && e.page.btn.prop('disabled') === true && e.page.status.text() === '' && !e.page.status.hasClass('is-error'), '429: the limit line (not an error), button off', e.page.status.text());
+  await e.click();
+  check(e.posts().length === 1, 'limit: a click while limited sends nothing');
+  await e.run(119000);
+  check(e.page.btn.prop('disabled') === true, 'limit: still off 1 s before the retry time');
+  await e.run(1000);
+  check(e.page.btn.prop('disabled') === false && e.page.limit.prop('hidden') === true && e.posts().length === 1, 'limit: button back by itself at the retry time; nothing sent');
+
+  // The click that uses up the limit: the line appears once the check is done.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }, { state: { limit: Object.assign({}, LIM, { retry_in: 1200 }) } })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [{ hold: true }] });
+  await e.click();
+  check(e.page.btn.prop('disabled') === true, 'last allowed check: running');
+  await e.run(5000);
+  await e.release('ogm_eqa_check_notes', NOTES);
+  check(e.page.btn.prop('disabled') === true && e.page.limit.prop('hidden') === false, 'last allowed check: done, button stays off with the limit line');
+  await e.run(1200000 - 5000 - 1000);
+  check(e.page.btn.prop('disabled') === true, '…counted from when the start answered');
+  await e.run(1000);
+  check(e.page.btn.prop('disabled') === false, '…and on again at the retry time');
+
+  // Rendered limited: the button turns itself back on.
+  e = makeEnv({}, { retryIn: 90 });
+  check(e.page.btn.prop('disabled') === true && e.page.limit.prop('hidden') === false, 'load limited: button off, line shown');
+  await e.run(89000);
+  check(e.page.btn.prop('disabled') === true, 'load limited: still off before the retry time');
+  await e.run(1000);
+  check(e.page.btn.prop('disabled') === false && e.page.limit.prop('hidden') === true && e.page.limit.text() === '', 'load limited: back on after data-retry-in seconds');
+
+  // Under the limit: the line stays hidden.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  check(e.page.limit.prop('hidden') === true && e.page.btn.prop('disabled') === false, 'under the limit: no line, button on');
+
+  /* ============================================= host kill (502) === */
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }], ogm_eqa_release_lock: [{ done: { success: true } }] });
+  await e.click();
+  await e.run(41000);
+  await e.release('ogm_eqa_check_typos', { xhr: { status: 502, responseText: '<!DOCTYPE html><title>offline</title>' } });
+  const rel = e.calls.find((c) => c.action === 'ogm_eqa_release_lock') || {};
+  check(rel.kind === 'typos' && rel.check_id === ID && rel.nonce === 'cn' && rel.post_id === 42, 'typos 502: frees the typos lock with the check id', rel);
+  check(e.say('typos') === 'Your server stopped this request after 41 seconds, before the AI finished. Many hosts cap how long a request may run — a faster model in Copydesk → Settings finishes sooner.' && e.page.secs.typos.statusEl.hasClass('is-error'), 'typos 502: plain message (no Effort advice — it doesn\'t apply to typos)', e.say('typos'));
+  check(e.say('notes') === WORKING_N && e.page.btn.prop('disabled') === true, 'typos 502: notes keep running');
+  await e.release('ogm_eqa_check_notes', NOTES);
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false && !e.posts().includes('ogm_eqa_check_status'), 'notes still arrive; no status polling after a kill', e.posts());
+
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ xhr: { status: 502 } }], ogm_eqa_release_lock: [{ done: { success: true } }] });
+  await e.click();
+  const nrel = e.calls.find((c) => c.action === 'ogm_eqa_release_lock') || {};
+  check(nrel.kind === 'notes' && nrel.check_id === ID && e.say('notes').indexOf('a lower Effort or a faster model') !== -1 && e.say('notes').indexOf('after 1 second,') !== -1, 'notes 502: frees the notes lock; suggests a lower Effort', e.say('notes'));
+
+  /* ================================ proxy gave up / background jobs === */
+  for (const [x, ts] of [[{ status: 524, responseText: '<html>524</html>' }, 'error'], [{ status: 504 }, 'error'], [{ status: 503 }, 'error'], [{ status: 0 }, 'error'], [{ status: 0 }, 'timeout']]) {
+    e = makeEnv({
+      ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ xhr: x, textStatus: ts }], ogm_eqa_check_notes: [NOTES],
+      ogm_eqa_check_status: [{ done: { success: true, data: { typos: { pending: true }, notes: { pending: false, html: 'x' }, limit: null } } }, { done: { success: true, data: { typos: TYPOS.done.data, notes: NOTES.done.data, limit: null } } }],
+    });
+    await e.click();
+    const lbl = 'typos ' + x.status + '/' + ts;
+    check(e.say('typos') === 'Still working on the server — this updates when it finishes.' && !e.page.secs.typos.statusEl.hasClass('is-error') && e.page.btn.prop('disabled') === true, lbl + ': "still working", not an error');
+    check(!e.posts().includes('ogm_eqa_check_status'), lbl + ': waits before the first status check');
+    await e.run(3000);
+    check(e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 1 && e.say('typos') === 'Still working on the server — this updates when it finishes.', lbl + ': status says still pending → keeps waiting');
+    await e.run(3000);
+    check(e.body('typos').indexOf('2 to fix') !== -1 && e.say('typos') === '' && e.page.btn.prop('disabled') === false, lbl + ': result shown when it lands', e.posts());
+    check(!e.posts().includes('ogm_eqa_release_lock') && e.posts().filter((a) => a === 'ogm_eqa_check_typos').length === 1, lbl + ': never re-sends the part or frees its lock');
+  }
+
+  // Status never "finishes" a part whose own request is still open.
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ xhr: { status: 524 } }], ogm_eqa_check_notes: [{ hold: true }],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, notes: { status: 'done', pending: false, html: '<old notes>' }, limit: null } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.say('notes') === WORKING_N && e.body('notes').indexOf('<old notes>') === -1 && e.page.btn.prop('disabled') === true, 'status: fills typos, leaves notes (own request open) alone');
+  await e.release('ogm_eqa_check_notes', NOTES);
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false, '…notes come from their own reply');
+
+  // OpenAI background job: the part answers "pending".
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }], ogm_eqa_check_notes: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [
+      { done: { success: true, data: { typos: { pending: true }, notes: { pending: true }, limit: null } } },
+      { done: { success: true, data: { typos: TYPOS.done.data, notes: { pending: true }, limit: null } } },
+      { done: { success: true, data: { typos: TYPOS.done.data, notes: NOTES.done.data, limit: null } } },
+    ],
+  });
+  await e.click();
+  check(e.say('typos') === 'The AI is still checking — the result appears here when it’s ready.' && e.say('notes') === 'The AI is still writing — the notes appear here when they’re ready.', 'background jobs: each part says it\'s still working');
+  await e.run(3000); await e.run(3000);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.say('notes').indexOf('still writing') !== -1 && e.page.btn.prop('disabled') === true, 'background: typos done first, notes still watched');
+  await e.run(3000);
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false && e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 3, 'background: both done after 3 status checks; one status request covers both parts', e.posts());
+  check(e.calls.filter((c) => c.action === 'ogm_eqa_check_status').every((c) => c._timeout === 60000), 'background (2.6.3): each status check may take a minute (it may send a request OpenAI never started again)', e.calls.map((c) => c._timeout));
+  await e.run(60000);
+  check(e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 3, 'background: polling stops once nothing is waiting');
+
+  // A failed job (stored error) ends the wait with its message.
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: { status: 'error', pending: false, html: '<span>Error</span><p class="ogm-eqa-errline">OpenAI couldn’t finish this request: server_error.</p>' }, limit: null } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.body('typos').indexOf('server_error') !== -1 && e.page.btn.prop('disabled') === false, 'background job failed: the error is shown, wait over');
+
+  // Status checks that fail: repeated, unless the server says why.
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [{ xhr: { status: 503 } }, { xhr: { status: 0 }, textStatus: 'timeout' }, { xhr: { status: 502, responseText: '<html>502 Bad Gateway</html>' } }, { done: { success: true, data: { typos: TYPOS.done.data, limit: null } } }],
+  });
+  await e.click();
+  await e.run(12000);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 4 && !e.posts().includes('ogm_eqa_release_lock'), 'a failed status check is simply repeated — a 502 too (2.6.3: the host cut off one that sent a request again), releasing no lock', e.posts());
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [{ xhr: { status: 403, responseText: '-1' } }],
+  });
+  await e.click();
+  await e.run(30000);
+  check(e.say('typos').indexOf('session expired') !== -1 && e.page.secs.typos.statusEl.hasClass('is-error') && e.page.btn.prop('disabled') === false && e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 1, 'status: expired session stops the wait with the reason');
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [{ done: { success: false, data: { message: 'You can’t check this post.' } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.say('typos') === 'You can’t check this post.' && e.page.btn.prop('disabled') === false, 'status refused (200): reason shown, wait over');
+
+  // Never resolves: stops after 200 status checks (10 minutes).
+  const forever = [];
+  for (let i = 0; i < 250; i++) forever.push({ done: { success: true, data: { typos: { pending: true }, limit: null } } });
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ xhr: { status: 524 } }], ogm_eqa_check_status: forever });
+  await e.click();
+  await e.run(3000 * 260);
+  check(e.posts().filter((a) => a === 'ogm_eqa_check_status').length === 200 && e.say('typos') === 'Still working — reload the page in a minute to see the result.' && e.page.btn.prop('disabled') === false, 'no result: gives up after 200 checks (10 min) and says to reload', e.posts().length);
+
+  // The status answer carries the limit: applied when the check is done.
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ xhr: { status: 524 } }],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, limit: Object.assign({}, LIM, { retry_in: 600 }) } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.page.btn.prop('disabled') === true && e.page.limit.text() === LIM.message, 'status: a limit reached meanwhile (another tab) is shown');
+
+  /* ============================================== part errors (4xx/5xx) === */
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ xhr: { status: 409, responseJSON: { success: false, data: { message: 'This check has expired — click Check this post again.' } } } }], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  check(e.say('typos') === 'This check has expired — click Check this post again.' && e.page.secs.typos.statusEl.hasClass('is-error') && e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false && !e.posts().includes('ogm_eqa_release_lock'), '409: the reason in that section; the other part unaffected');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ xhr: { status: 500, responseText: '<html>fatal</html>' } }] });
+  await e.click();
+  check(e.say('typos') === 'Could not reach the server. Please try again.' && e.posts().length === 2, '500: plain error, no polling, no release');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'reuse' })], ogm_eqa_check_typos: [{ xhr: { status: 403, responseText: '-1' } }] });
+  await e.click();
+  check(e.say('typos').indexOf('session expired') !== -1, 'part: expired nonce → reload message');
+
+  /* =============================================================== attach === */
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'attach', notes: 'run' })], ogm_eqa_check_notes: [NOTES],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, limit: null } } }],
+  });
+  await e.click();
+  check(!e.posts().includes('ogm_eqa_check_typos') && e.say('typos') === WORKING_T, 'attach: no typos request; shown as running');
+  await e.run(3000);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false, 'attach: the running request\'s result is picked up by status');
+
+  /* ======================================================= page load === */
+  e = makeEnv({ ogm_eqa_check_status: [{ done: { success: true, data: { typos: { pending: true }, notes: NOTES.done.data, limit: null } } }, { done: { success: true, data: { typos: TYPOS.done.data, notes: NOTES.done.data, limit: null } } }] }, { pending: ['typos', 'notes'] });
+  await e.run(0);
+  check(e.posts()[0] === 'ogm_eqa_check_status' && e.page.btn.prop('disabled') === true && e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.say('typos') === WORKING_T, 'load mid-check: a status check at once; finished part shown, button off', e.posts());
+  await e.run(3000);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false && !e.posts().includes('ogm_eqa_check') && !e.posts().includes('ogm_eqa_check_typos'), 'load mid-check: picked up, nothing re-sent', e.posts());
+  e = makeEnv({}, {});
+  await e.run(60000);
+  check(e.posts().length === 0, 'load: nothing running → no requests at all');
+
+  /* ===================================================== unsaved edits === */
+  const UNSAVED = 'Edits since your last save may not be included — Copydesk checks the last saved version. Save first to be sure.';
+  const blockWin = { wp: { data: { select: (s) => (s === 'core/editor' ? { isEditedPostDirty: () => true } : null) } } };
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, blockWin);
+  await e.click();
+  check(e.page.status.text() === UNSAVED && !e.page.status.hasClass('is-error'), 'block editor with unsaved edits: says they aren\'t included');
+  const cleanWin = { wp: { data: { select: () => ({ isEditedPostDirty: () => false }) } } };
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, cleanWin);
+  await e.click();
+  check(e.page.status.text() === '', 'saved: no warning');
+  const classicWin = { wp: { autosave: { server: { postChanged: () => true } } } };
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, classicWin);
+  await e.click();
+  check(e.page.status.text() === UNSAVED, 'classic editor with unsaved edits: same warning');
+  const throwWin = { wp: { data: { select: () => { throw new Error('no store'); } } } };
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, throwWin);
+  await e.click();
+  check(e.page.status.text() === '' && e.posts().length === 3, 'an editor API that throws doesn\'t stop the check');
+
+
+  /* =========================================== copy suggested wording === */
+  const WORD = 'The council voted [TK: vote count] to remove the mayor under [TK: rule].';
+  const REMIND = 'Copied. Fill in the [TK: …] blanks before you publish.';
+  let clip = [];
+  const okClip = { clipboard: { writeText: (t) => { clip.push(t); return Promise.resolve(); } } };
+  e = makeEnv({}, {}, null, { navigator: okClip });
+  let wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(clip.length === 1 && clip[0] === WORD, 'copy: the exact text, blanks included, via navigator.clipboard', clip);
+  check(wd.btn.text() === 'Copied' && wd.btn.attr('aria-label') === 'Copied' && (wd.btn.triggered || []).includes('focus'), 'copy: the button says Copied (and keeps focus)');
+  check(e.say('notes') === REMIND, 'copy: with blanks, the reminder to fill them in', e.say('notes'));
+  await e.run(1999);
+  check(wd.btn.text() === 'Copied', 'copy: still Copied just before 2 s');
+  await e.run(1);
+  check(wd.btn.text() === 'Copy' && wd.btn.attr('aria-label') === 'Copy suggested wording', 'copy: back to Copy after 2 s');
+  e.page.secs.notes.statusEl.texts.length = 0;
+  wd = makeWording(e.page, 'The council voted on Tuesday to remove the mayor.');
+  await e.copy(wd);
+  check(e.say('notes') === 'Copied.', 'copy: no blanks → just "Copied."');
+  await e.copy(wd);
+  await e.run(1500);
+  await e.copy(wd);
+  await e.run(1500);
+  check(wd.btn.text() === 'Copied', 'copy: a second copy restarts the 2 s');
+
+  // Clipboard API refuses (or plain HTTP): a textarea + execCommand('copy').
+  const made = [];
+  const fakeDoc = (execResult) => ({
+    createElement: (tag) => { const ta = { tag, style: {}, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, select() { this.selected = true; }, parentNode: null }; made.push(ta); return ta; },
+    body: { appendChild(n) { n.parentNode = { removeChild(c) { c.parentNode = null; c.removed = true; } }; } },
+    execCommand: (cmd) => { fakeDoc.last = { cmd, value: made[made.length - 1].value, selected: made[made.length - 1].selected }; return execResult; },
+  });
+  e = makeEnv({}, {}, null, { navigator: { clipboard: { writeText: () => Promise.reject(new Error('denied')) } }, doc: fakeDoc(true) });
+  wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(fakeDoc.last && fakeDoc.last.cmd === 'copy' && fakeDoc.last.value === WORD && fakeDoc.last.selected, 'copy fallback: clipboard refused → textarea + execCommand', fakeDoc.last);
+  check(made[made.length - 1].removed === true && made[made.length - 1].attrs.readonly === '' && wd.btn.text() === 'Copied' && e.say('notes') === REMIND, 'copy fallback: textarea removed; Copied + reminder');
+  e = makeEnv({}, {}, null, { doc: fakeDoc(true) });
+  wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(wd.btn.text() === 'Copied', 'copy fallback: no Clipboard API at all → textarea');
+
+  // Both fail: select the text and say how to copy it.
+  let sel = null;
+  const win = { getSelection: () => ({ removeAllRanges() { sel = 'cleared'; }, addRange(r) { sel = r; } }) };
+  const doc2 = Object.assign(fakeDoc(false), { createRange: () => ({ selectNodeContents(n) { this.node = n; } }) });
+  e = makeEnv({}, {}, win, { doc: doc2 });
+  wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(sel && sel.node === wd.textEl && wd.btn.text() === 'Copy' && e.say('notes') === 'Press Ctrl+C (⌘C on a Mac) to copy.', 'copy: both fail → text selected, hint shown', e.say('notes'));
+  sel = null;
+  e = makeEnv({}, {}, win, { doc: doc2 });
+  wd = makeWording(e.page, WORD, true);
+  await e.copy(wd);
+  check(sel && sel.node === wd.textEl && e.say('notes') === 'Press Ctrl+C (⌘C on a Mac) to copy.', 'copy (2.6.0): Copy in the card\'s top line → the draft below it is selected', sel && sel.node && sel.node.cls && [...sel.node.cls]);
+
+  // A new check is writing notes: the copy doesn't overwrite that status.
+  clip = [];
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ hold: true }] }, {}, null, { navigator: okClip });
+  await e.click();
+  wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(clip[0] === WORD && wd.btn.text() === 'Copied' && e.say('notes') === WORKING_N, 'copy while notes run: copied; the "Writing notes" status stays');
+
+  /* ================================================== the blanks line === */
+  const BL1 = 'This post still has a blank to fill in: [TK: vote count].';
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'reuse' }, { state: { limit: { limited: false }, blanks: { count: 1, message: BL1 } } })] });
+  await e.click();
+  check(e.page.blanks.prop('hidden') === false && e.page.blanks.text() === BL1, 'blanks: shown from the start reply');
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'attach', notes: 'reuse' }, { state: { limit: null, blanks: { count: 1, message: BL1 } } })],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, limit: null, blanks: { count: 0, message: '' } } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.page.blanks.prop('hidden') === true && e.page.blanks.text() === '', 'blanks: hidden again from a status reply at 0');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'reuse' })] });
+  e.page.blanks.props.hidden = false; e.page.blanks.texts.push(BL1);
+  await e.click();
+  check(e.page.blanks.prop('hidden') === false && e.page.blanks.text() === BL1, 'blanks: a reply without blanks leaves the line alone');
+
+  // Block editor: a save (not an autosave) refreshes the line with a free status request.
+  let listener = null, saving = false, auto = false;
+  const edWin = { wp: { data: {
+    subscribe: (fn) => { listener = fn; },
+    select: (st) => (st === 'core/editor' ? { isSavingPost: () => saving, isAutosavingPost: () => auto, isEditedPostDirty: () => false } : null),
+  } } };
+  e = makeEnv({ ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, limit: null, blanks: { count: 1, message: BL1 } } } }] }, {}, edWin);
+  check(typeof listener === 'function', 'save watch: subscribed in the block editor');
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check_status']) && e.page.blanks.text() === BL1 && e.page.blanks.prop('hidden') === false, 'save watch: after a save, one status request; the line updates', e.posts());
+  saving = true; auto = true; listener(); saving = false; auto = false; listener();
+  listener(); listener();
+  await e.run(0);
+  check(e.posts().length === 1, 'save watch: autosaves and idle changes send nothing', e.posts());
+  listener = null;
+  e = makeEnv({}, {}, { wp: { data: { select: () => null } } });
+  check(listener === null, 'save watch: no wp.data.subscribe → nothing subscribed');
+
+  // 2.6.1 (review): the re-render after a save keeps an open "More
+  // suggestions" open, and puts focus back on the same control.
+  const NOTES_ST = { done: { success: true, data: { typos: TYPOS.done.data, notes: { pending: false, status: 'done', count: 3, badge: '', html: '<ul></ul><details class="ogm-eqa-more"></details>' }, limit: null } } };
+  e = makeEnv({ ogm_eqa_check_status: [NOTES_ST, NOTES_ST, NOTES_ST] }, {}, edWin);
+  let nb = liveBody(e.page.secs.notes), old = nb.kids;
+  old.det.props.open = true; DOC.activeElement = old.sum;
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(nb.kids !== old && nb.kids.det.prop('open') === true, 'save re-render: an open "More suggestions" stays open', nb.kids.det.props);
+  check(nb.kids.sum.focused === 1 && DOC.activeElement === nb.kids.sum, 'save re-render: focus on the fold\'s summary comes back to the new one');
+  old = nb.kids; old.det.props.open = false; DOC.activeElement = old.copy; // the writer closed it, then went to Copy
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(nb.kids.det.prop('open') === undefined && nb.kids.copy.focused === 1 && nb.kids.sum.focused === 0, 'save re-render: a closed fold stays closed; focus on a Copy button comes back to it', [nb.kids.det.props, nb.kids.copy.focused]);
+  old = nb.kids; DOC.activeElement = { tag: 'textarea' };
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(nb.kids.copy.focused === 0 && nb.kids.sum.focused === 0 && DOC.activeElement.tag === 'textarea', 'save re-render: focus outside the box is left alone');
+
+  /* ============================================= 2.1.1: from the review === */
+  // Screen readers hear what each part found (the section body isn't live).
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  check(e.page.secs.typos.doneEl.text() === 'Typos & grammar: 2 to fix.' && e.page.secs.notes.doneEl.text() === 'Editor’s Notes: 3 notes.', 'announce: each part\'s result, when it finishes', [e.page.secs.typos.doneEl.text(), e.page.secs.notes.doneEl.text()]);
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'run' })],
+    ogm_eqa_check_typos: [{ done: { success: true, data: { status: 'clean', issues: 0, html: '<span>Clean</span>' } } }],
+    ogm_eqa_check_notes: [{ done: { success: true, data: { status: 'done', count: 1, html: '<ul></ul>' } } }],
+  });
+  await e.click();
+  check(e.page.secs.typos.doneEl.text() === 'Typos & grammar: clean.' && e.page.secs.notes.doneEl.text() === 'Editor’s Notes: 1 note.', 'announce: clean; one note');
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'attach' })],
+    ogm_eqa_check_typos: [{ xhr: { status: 504 } }],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: { pending: false, status: 'error', html: '<p>stopped</p>' }, notes: { pending: false, status: 'done', count: 0, html: '' }, limit: null } } }],
+  });
+  await e.click();
+  await e.run(3000);
+  check(e.page.secs.typos.doneEl.text() === 'Typos & grammar: the check didn’t finish.' && e.page.secs.notes.doneEl.text() === 'Editor’s Notes: no suggestions.' && e.body('typos') === '<p>stopped</p>', 'announce: from a status reply too (an error; no notes)');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }), START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS, { hold: true }], ogm_eqa_check_notes: [NOTES, { hold: true }] });
+  await e.click();
+  await e.click();
+  check(e.page.secs.typos.doneEl.text() === '' && e.page.secs.notes.doneEl.text() === '', 'announce: cleared when the next check starts');
+
+  // Focus: a keyboard user's button press keeps their place.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'] });
+  DOC.body = { tag: 'body' };
+  DOC.activeElement = e.page.btn;
+  await e.click();
+  DOC.activeElement = DOC.body; // the browser does this when the focused button is disabled
+  check(!(e.page.btn.triggered || []).includes('focus'), 'focus: not touched while the check runs');
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  check((e.page.btn.triggered || []).includes('focus'), 'focus: back on the button when the check ends');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' }, { state: { limit: { limited: true, used: 3, max: 3, retry_in: 600, message: 'This post was checked 3 times in the last 20 minutes. You can check it again at 3:40 pm.' } } })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'] });
+  DOC.activeElement = e.page.btn;
+  await e.click();
+  DOC.activeElement = DOC.body;
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  check(!(e.page.btn.triggered || []).includes('focus') && (e.page.limit.triggered || []).includes('focus') && e.page.btn.prop('disabled') === true, 'focus: the limit keeps the button off — focus goes to the limit line');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'] });
+  DOC.activeElement = e.page.btn;
+  await e.click();
+  DOC.activeElement = { tag: 'textarea' }; // the writer moved on
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  check(!(e.page.btn.triggered || []).includes('focus'), 'focus: left alone if the writer moved elsewhere');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [TYPOS] }, { parts: ['typos'] });
+  DOC.activeElement = DOC.body; // a mouse click in Safari doesn't focus the button
+  await e.click();
+  check(!(e.page.btn.triggered || []).includes('focus'), 'focus: not moved when the button never had it');
+  delete DOC.activeElement; delete DOC.body;
+
+  // The limit line is a live region: setting the same message again isn't a change.
+  e = makeEnv({ ogm_eqa_check: [{ xhr: { status: 429, responseJSON: { success: false, data: { limited: true, retry_in: 600, message: 'M1' } } } }] });
+  await e.click();
+  const nLimit = e.page.limit.texts.length;
+  e.page.box.data('eqa').applyLimit();
+  check(e.page.limit.text() === 'M1' && e.page.limit.texts.length === nLimit, 'limit line: written only when the message changes');
+
+  // Copy fallback: the textarea's focus goes back to where it was.
+  let refocused = 0;
+  const prevEl = { tag: 'button', focus() { refocused++; } };
+  const doc3 = Object.assign(fakeDoc(true), { activeElement: prevEl });
+  e = makeEnv({}, {}, null, { doc: doc3 });
+  wd = makeWording(e.page, WORD);
+  await e.copy(wd);
+  check(refocused === 1 && wd.btn.text() === 'Copied', 'copy fallback: focus restored after the textarea');
+
+  // After a block-editor save: the sections refresh too (stale line), unless a check runs.
+  listener = null; saving = false; auto = false;
+  const STALE = { pending: false, status: 'issues', issues: 2, html: '<span>2 to fix</span><p class="ogm-eqa-stale">The post has changed since this check.</p>' };
+  e = makeEnv({ ogm_eqa_check_status: [{ done: { success: true, data: { pending: false, typos: STALE, notes: { pending: false, status: 'done', count: 2, html: '<p class="ogm-eqa-stale">x</p>' }, limit: null, blanks: { count: 0, message: '' } } } }] }, {}, edWin);
+  e.page.secs.typos.statusEl.texts.push('Unchanged since the last check — no new request needed.');
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(e.body('typos').indexOf('ogm-eqa-stale') !== -1 && e.body('notes').indexOf('ogm-eqa-stale') !== -1 && e.say('typos') === '', 'after save: sections re-rendered (the stale line shows), old status cleared');
+  listener = null;
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_status: [{ done: { success: true, data: { pending: false, typos: STALE, limit: null, blanks: { count: 0, message: '' } } } }] }, { parts: ['typos'] }, edWin);
+  await e.click();
+  saving = true; listener(); saving = false; listener();
+  await e.run(0);
+  check(e.body('typos').indexOf('ogm-eqa-stale') === -1 && e.say('typos') === WORKING_T, 'after save: a running check\'s section is left alone');
+
+  /* ================================ 2.2.0: paragraphs to add (drafts) === */
+  const notesReply = (count, adds) => ({ done: { success: true, data: { status: 'done', count, adds, html: '<ul></ul>' } } });
+  for (const [count, adds, want] of [
+    [4, 2, 'Editor’s Notes: 2 paragraphs to add, 2 more suggestions.'], // 2.5.0: folded under "More suggestions"
+    [2, 1, 'Editor’s Notes: 1 paragraph to add, 1 more suggestion.'],
+    [1, 1, 'Editor’s Notes: 1 paragraph to add.'],
+    [3, 0, 'Editor’s Notes: 3 notes.'],
+  ]) {
+    e = makeEnv({ ogm_eqa_check: [START({ typos: 'off', notes: 'run' })], ogm_eqa_check_notes: [notesReply(count, adds)] }, { parts: ['notes'] });
+    await e.click();
+    check(e.page.secs.notes.doneEl.text() === want, 'announce (2.2.0): ' + want, e.page.secs.notes.doneEl.text());
+  }
+
+  // A draft copies its data-copy text (the paragraph break kept), not the shown text.
+  const DRAFT = 'Parking was free for years.\n\nThe plan changes that across the district.';
+  clip = [];
+  e = makeEnv({}, {}, null, { navigator: okClip });
+  wd = makeWording(e.page, 'Parking was free for years.The plan changes that across the district.');
+  wd.btn.attrs['data-copy'] = DRAFT;
+  wd.btn.attrs['aria-label'] = 'Copy suggested paragraphs';
+  await e.copy(wd);
+  check(clip[0] === DRAFT, 'draft copy: data-copy, the blank line between paragraphs kept', clip);
+  check(e.say('notes') === 'Copied. Edit it and check every fact before you publish.', 'draft copy: the edit-and-check reminder', e.say('notes'));
+  await e.run(2000);
+  check(wd.btn.text() === 'Copy' && wd.btn.attr('aria-label') === 'Copy suggested paragraphs', 'draft copy: its own label comes back after 2 s');
+  wd = makeWording(e.page, 'x');
+  wd.btn.attrs['data-copy'] = 'Parking was free until [TK: year].\n\nNow it is not.';
+  await e.copy(wd);
+  check(e.say('notes') === REMIND, 'draft copy with blanks: the fill-in reminder wins');
+
+  console.log('admin_js_test: ' + pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+})();

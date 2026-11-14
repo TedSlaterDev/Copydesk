@@ -1,8 +1,8 @@
 <?php
  /**
  * Plugin Name:       Copydesk (AI Editorial QA)
- * Description:       Your AI copy desk — scans posts for objective typos (OpenAI or Anthropic) on the statuses you choose; reports in an admin panel + post meta box + Posts list column.
- * Version:           1.15.1
+ * Description:       Your AI copy desk — one click in the post editor checks typos and grammar and adds Editor’s Notes (OpenAI or Anthropic).
+ * Version:           2.6.3
  * Requires PHP:      8.0
  * Requires at least: 6.0
  * Author:            Orchard Grove Media, LLC
@@ -15,7 +15,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('OGM_EQA_VERSION', '1.15.1');
+define('OGM_EQA_VERSION', '2.6.3');
 
 class OGM_Editorial_QA {
     const OPT_KEY    = 'ogm_eqa_settings';
@@ -34,9 +34,32 @@ class OGM_Editorial_QA {
 
     // Shown in each provider's model dropdown until "Refresh models" is clicked.
     // OpenAI: Responses API + strict structured outputs.
-    const SEED_MODELS_OPENAI = ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini', 'gpt-4.1', 'o4-mini'];
+    const SEED_MODELS_OPENAI = ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.4-mini', 'gpt-4o-mini'];
     // Anthropic: Messages API + structured outputs (output_config.format).
-    const SEED_MODELS_ANTHROPIC = ['claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-opus-4-8'];
+    const SEED_MODELS_ANTHROPIC = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5'];
+
+    // The model each provider's dropdown tags "recommended" (also the default
+    // for new installs): current, low-cost, strict structured outputs. Typo
+    // scans and Editor's Notes are short, well-specified jobs — a flagship
+    // model costs 20–100× more without finding more typos.
+    const RECOMMENDED_MODELS = ['openai' => 'gpt-6-luna', 'anthropic' => 'claude-haiku-5-5'];
+
+    // Reasoning effort, lowest → highest. A model accepts a subset (see
+    // effort_levels()); '' in the settings means Auto.
+    const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+    const EFFORT_LABELS = [
+        ''        => 'Auto (recommended)',
+        'none'    => 'None — no reasoning, fastest',
+        'minimal' => 'Minimal',
+        'low'     => 'Low',
+        'medium'  => 'Medium',
+        'high'    => 'High',
+        'xhigh'   => 'Extra high',
+        'max'     => 'Max — slowest, costliest',
+    ];
+    // What Auto sends, per job. Typo checking is shallow extraction; notes
+    // benefit from some thought (and the model defaults are medium or higher).
+    const AUTO_EFFORT = ['scan' => 'low', 'notes' => 'medium'];
 
     const META_REPORT          = '_ogm_eqa_report';
     const META_ISSUE_COUNT     = '_ogm_eqa_issue_count';
@@ -44,61 +67,222 @@ class OGM_Editorial_QA {
     const META_HASH            = '_ogm_eqa_scanned_hash';
     const META_MODEL           = '_ogm_eqa_model';
     const META_ERROR           = '_ogm_eqa_error';
-    const META_ERROR_GMT       = '_ogm_eqa_error_gmt'; // when the error happened (≠ last successful scan)
-    const META_COST            = '_ogm_eqa_cost_micros'; // last scan cost, USD * 1e6 ('' if unpriced)
+    const META_ERROR_GMT       = '_ogm_eqa_error_gmt'; // when the error happened (≠ last successful check)
+    const META_COST            = '_ogm_eqa_cost_micros'; // last typo check's cost, USD * 1e6 ('' if unpriced)
+    // Signature of the stored typo result: content hash + provider + model +
+    // effort + cap + prompt. A check of an unchanged post reuses that result
+    // instead of paying for the same answer again (2.0.0).
+    const META_TYPOS_SIG       = '_ogm_eqa_typos_sig';
+    // The literal report for a clean post (2.0.0). Reports stored before 2.0
+    // say "No obvious typos detected." — both mean 0 issues.
+    const NO_TYPOS             = 'No typos or grammar errors found.';
 
-    const CRON_HOOK = 'ogm_eqa_scan_post';
+    // The built-in models before 1.16.0. A site upgraded from then that never
+    // saved Settings keeps them rather than silently moving to the new defaults.
+    const LEGACY_DEFAULT_MODELS = ['openai_model' => 'gpt-4o-mini', 'anthropic_model' => 'claude-haiku-4-5'];
 
-    const DB_VERSION = '1'; // bump to trigger the cost-ledger table (re)creation
+    // Shape/filter version of the cached model lists (OPT_MODELS). Bump when the
+    // ranking or filters change, so lists fetched by an older version are
+    // ignored (the seed list shows until the admin refreshes).
+    const MODELS_CACHE_VERSION = 2;
+
+    // Editor's Notes (1.16.0): a post's latest suggestions, stored as one array —
+    // ['notes'=>[...], 'gmt'=>, 'hash'=>, 'provider'=>, 'model'=>, 'cost'=>int|null, 'paragraphs'=>int,
+    //  + since 2.1.0: 'order'=>'rank', 'wording'=>1|0,
+    //  + since 2.2.0: 'layout'=>'grow', 'add'=>[...]]. Each note: type, paragraph, excerpt, note, why,
+    //  + since 2.1.0: wording ('' = none), + since 2.2.0: flags (numbers to check, see unlisted_numbers()).
+    //  Each 'add' (2.2.0): paragraph (insert after it; 0 = at the end), excerpt, add, check, wording, flags.
+    const META_NOTES       = '_ogm_eqa_notes';
+    const ADDS_MAX         = 2;    // 2.2.0: paragraphs to add (the model ranks them; 2.5.1 shows them in story order); 2.5.0: the default of notes_adds
+    const ADDS_CHOICES     = [1, 2, 3]; // 2.5.0: the notes_adds setting — how many paragraphs each check asks for
+    const MORE_NOTES_MAX   = 5;    // 2.2.0: smaller notes, shown under Additional notes
+    const NOTES_MAX        = 8;    // notes kept from a 2.1 request (a job 2.1 started), most important first
+    const NOTES_TOP        = 3;    // a 2.1 record: notes under the section title; the rest under Additional notes
+    const NOTES_MAX_TOKENS = 4000; // reply cap — reasoning models spend part of it thinking
+    const NOTES_MIN_CHARS  = 200;  // below this there's nothing worth paying to review
+    const NOTE_TYPES = [
+        'context'     => 'Context',
+        'question'    => 'Open question',
+        'perspective' => 'Perspective',
+        'verify'      => 'Verify',
+        'source'      => 'Source',
+    ];
+    // The note types a 2.2.0 request offers. No 'verify': Editor's Notes
+    // suggest additions, never corrections (the typo check's "conflict"
+    // finds a story that contradicts itself). 'verify' stays above so older
+    // records still show.
+    const NOTE_TYPES_ASKED = ['context', 'question', 'perspective', 'source'];
+
+    // Suggested wording (2.1.0). 2.1–2.3 wrote a fact the story doesn't have
+    // as a blank, [TK: what's needed] ("to come"), for the writer to fill in;
+    // from 2.4.0 a draft is complete or not written (PLACEHOLDER_RE). The
+    // blank limits below still apply to a notes job 2.1 started.
+    const WORDING_MAX_CHARS  = 400; // longer wording is dropped, never cut
+    const WORDING_MAX_BLANKS = 3;
+    const WORDING_NO_TYPES   = ['verify', 'source']; // tasks, not text: never any wording
+    // 2.3.0: why a paragraph to add or a note came without its wording, as
+    // clean_wording() reports it — the AI left it empty, or it had more than
+    // two paragraphs, was too long, had a placeholder for a missing fact
+    // (2.4.0), had too many blanks (2.1 rules), a square bracket that isn't a
+    // [TK: …] blank, a paragraph not ending in . ? or !, too few words, a
+    // quotation mark, a contact claim, or (2.1 rules) a number the story
+    // doesn't have. Stored as 'nodraft' on the item and shown only as its
+    // data-no-draft attribute, for diagnosis: a code, never the AI's text.
+    const NO_DRAFT_REASONS = ['empty', 'paragraphs', 'long', 'placeholder', 'blanks', 'bracket', 'ending', 'short', 'quote', 'contact', 'number'];
+    // 2.4.0: a placeholder for a fact the AI doesn't have — a [TK: …] or [TK]
+    // blank, a "TK:" without brackets, or a run of underscores — drops a
+    // paragraph to add's or a 2.2 note's wording: drafts are complete or not
+    // written, so a writer can copy, tweak and paste with nothing to fill in.
+    const PLACEHOLDER_RE = '/\[\s*TK\b|\bTK\s*:|_{3,}/iu';
+    // 2.5.0: a character outside the Basic Multilingual Plane — an emoji, or
+    // one half of a flag. An older site's utf8mb3 tables can't hold one, and
+    // WordPress then refuses the whole meta value without an error. Tweets
+    // embed their emoji as entities, which the text Copydesk sends decodes:
+    // storable() writes them back as entities, restored() undoes it on read.
+    const ASTRAL_RE = '/[\x{10000}-\x{10FFFF}]/u';
+    const STORE_FAILED = 'Copydesk couldn’t save this check in the database, so it was stopped. Please try again.';
+    // 2.2.0: a drafted paragraph to add — one or two paragraphs in all.
+    const ADD_MAX_CHARS  = 1200;
+    // Words outside blanks. 2.2.3: was 20, which forced a draft built around
+    // blanks to pad itself out; one short sentence of facts is enough.
+    const ADD_MIN_WORDS  = 10;
+    const ADD_MAX_PARAS  = 2;
+    const BLANK_RE = '/\[\s*TK\s*:\s*([^\[\]\s][^\[\]]{0,59}?)\s*\]/iu'; // a label: 1–60 chars, not blank
+    // A blank left in the saved post: [TK: label] or a bare [TK].
+    const LEFTOVER_BLANK_RE = '/\[\s*TK\s*(?::\s*([^\[\]]{0,60}?))?\s*\]/iu';
+    // sha256 of earlier built-in prompts (line breaks as "\n", trimmed): the
+    // typo prompt of 1.12.0–1.16.x, 2.0.x, 2.1.x and 2.2.x, and the notes
+    // prompt of 1.16.0–2.0.x, 2.1.x, 2.2.0, 2.2.1, 2.2.2, 2.2.3–2.4.x and 2.5.0. See custom_prompt().
+    const PAST_DEFAULT_PROMPTS = [
+        '6e057d98e1943d215ea74ce38f4e3023eb6638ab878b8a05b127e11077f4e4c7', // typo 1.12–1.16
+        '93d6005c01d666de19c2107f7f39d3b5220884c93ddaee69b0ee895489f9e295', // typo 2.0
+        '75d5cfaeca7cf2f67acd97b03e752b445afcb443c4d0e7705e0489f724492eaf', // typo 2.1
+        '5e4545419881378073c9a66eb2f6cb6ff6338ad06dcc9d70e5c842c1cad2e49a', // typo 2.2.x
+        'bf4c2d6db850a5d15c723f908a49655a863334a080df813344f4cc4589026be2', // notes 1.16–2.0
+        '56828104999b0b99a6bf7df2bd135fccaa16d86dc9eef8c8e77611152d77ea70', // notes 2.1
+        'ff18455367adc272fe1f8f4d752567c666226ab6b2f7483d8b365fbdbb0cb2b3', // notes 2.2.0
+        '98151dcda33b1b205e4c020735d9f1eaf31bffb71c48bc83b3724b187a53d7cc', // notes 2.2.1
+        'd44660e2db70ce3c3fa20c56393ae3d4d834b9131988c3eac4edba091efdc5f4', // notes 2.2.2
+        'ab0c675f2dcebb36c515edc45a7b293b046f8ebbc5a8860174cd3ad74f67711c', // notes 2.2.3–2.4.x
+        '40f47121831d01476e5352b11e0ad35188a4c892cc96f962493ada643a6da139', // notes 2.5.0
+        '6fcfb4d6862d389da6d18bbf549814ea57f4ec5a7492a04768df077b62ba2811', // notes 2.5.1
+    ];
+    // Wording that claims someone was contacted, or didn't answer.
+    const CONTACT_RE = '/\b(for comment|(declined|refused) to (comment|respond|answer|discuss|elaborate|say)|declined comment|no comment|reached out|(did|does|has|have|had|could|would) ?n[o\'’]t (immediately |yet |publicly )?(respond|responded|return|returned|reply|replied|answer|answered|comment|commented|be reached)|yet to (respond|comment|reply|return|answer)|(was|were|is|are) ?n[o\'’]t (immediately )?(available|reachable) (for|to) comment|(calls?|messages?|e-?mails?|texts?|voicemails?|inquiries|requests?)\b[^.?!]{0,60}\b(went unanswered|(was|were|have|has|had) ?n[o\'’]t (been )?(immediately )?(returned|answered)))\b/iu';
+    // A number as the wording check compares it: digits with any decimal
+    // part kept, so "5.4" must appear as 5.4 (not as a 5 and a 4 elsewhere).
+    const NUMBER_RE = '/\d+(?:\.\d+)*/u';
+
+    // The Copydesk box (2.0.0): one "Check this post" click runs the typo
+    // check and Editor's Notes as two parallel requests. A click is recorded
+    // as a "check" in META_CHECKS — [{id, t, u, parts}] — which is what the
+    // per-post limit counts. Each part runs once per check: META_*_RUN holds
+    // ['id' => check id, 'done' => bool] for the part's latest run.
+    const META_CHECKS      = '_ogm_eqa_checks';
+    const META_TYPOS_RUN   = '_ogm_eqa_typos_run';
+    const META_NOTES_RUN   = '_ogm_eqa_notes_run';
+    const META_NOTES_ERROR = '_ogm_eqa_notes_error'; // ['message', 'gmt'] — the last notes request failed
+    const CHECK_TTL        = 600; // a check's parts must start within 10 minutes
+    const CHECKS_KEPT      = 20;  // recent checks remembered per post
+
+    // Automatic scans before 2.0.0 (unscheduled on upgrade and uninstall).
+    const LEGACY_SCAN_HOOK = 'ogm_eqa_scan_post';
+    const LEGACY_POLL_HOOK = 'ogm_eqa_scan_poll';
+
+    // OpenAI background jobs (1.16.0). The request is started with
+    // `background: true` and then checked on in short requests, so no PHP
+    // request has to wait out a slow model: some hosts kill a request at
+    // ~40 s, and proxies such as Cloudflare give up at ~100 s. A running job
+    // is one post-meta array: ['id', 'started', 'provider', 'model', 'effort',
+    // 'hash', …what its result needs]. Exactly one request finishes it.
+    // 2.6.2: also 'by' (the starter's role), 'uid' and 'fp' (request
+    // fingerprint), for the request log.
+    const META_NOTES_JOB = '_ogm_eqa_notes_job';
+    const META_SCAN_JOB  = '_ogm_eqa_scan_job';
+    const POLL_HOOK      = 'ogm_eqa_job_poll'; // cron backstop: finish a post's jobs if the page left
+    const JOB_MAX_AGE    = 180;                 // a typo job still running after 3 minutes is cancelled (2.6.3; 15 before; notes: job_max_age())
+    // 2.6.2: notes are stopped sooner — after 3 minutes, longer at a higher Effort.
+    const NOTES_MAX_AGE  = ['high' => 300, 'xhigh' => 600, 'max' => 900];
+    const NOTES_MAX_AGE_DEFAULT = 180;
+    // 2.6.3: a job OpenAI still hasn't started after this many seconds is
+    // cancelled and sent again as an ordinary (direct) request — see rescue_job().
+    const QUEUE_MAX_WAIT = 30;
+    /** True once this page request has sent a job again directly (one per request: see rescue_job()). */
+    private static $resent = false;
+    // 2.6.2: the last REQUEST_LOG_MAX background requests (newest first), for
+    // the Costs page. Derived numbers only: no text, no raw responses.
+    const REQUEST_LOG     = 'ogm_eqa_request_log';
+    const REQUEST_LOG_MAX = 50;
+    // Starting a job is quick: a short attempt, retried once after a fast failure.
+    const BG_START_OPTS  = ['timeout' => 20, 'attempts' => 2, 'retry_transport' => false, 'retry_within' => 10];
+
+    // Bump to trigger the cost-ledger table (re)creation.
+    // 1 = ledger table; 2 = + `kind` column ('scan' | 'notes').
+    const DB_VERSION = '2';
 
     public static function init() {
-        add_action('transition_post_status', [__CLASS__, 'on_transition_post_status'], 10, 3);
-        add_action(self::CRON_HOOK, [__CLASS__, 'scan_post_job'], 10, 3);
+        // Backstop: finish a post's background jobs after the page has left.
+        add_action(self::POLL_HOOK, [__CLASS__, 'job_poll'], 10, 1);
 
         add_action('admin_menu', [__CLASS__, 'admin_menu']);
         add_action('admin_init', [__CLASS__, 'register_settings']);
+        // The Reports page is gone (2.0.0): send its old address to Settings.
+        // Fires just before WordPress refuses an unknown admin page (an
+        // unregistered page never reaches admin_init).
+        add_action('admin_page_access_denied', [__CLASS__, 'redirect_old_reports_page']);
 
         add_action('add_meta_boxes', [__CLASS__, 'register_meta_box']);
         add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_admin_assets']);
 
-        add_action('wp_ajax_ogm_eqa_rescan', [__CLASS__, 'ajax_rescan']);
+        // The Copydesk box: start a check, run its two parts, then check on them.
+        add_action('wp_ajax_ogm_eqa_check', [__CLASS__, 'ajax_check']);
+        add_action('wp_ajax_ogm_eqa_check_typos', [__CLASS__, 'ajax_check_typos']);
+        add_action('wp_ajax_ogm_eqa_check_notes', [__CLASS__, 'ajax_check_notes']);
+        add_action('wp_ajax_ogm_eqa_check_status', [__CLASS__, 'ajax_check_status']);
 
-        // Poll for a post's scan result (Live Rescan — no AI cost, reads the DB).
-        add_action('wp_ajax_ogm_eqa_scan_status', [__CLASS__, 'ajax_scan_status']);
-
-        // Dismiss stale error alerts (per-post, and all-at-once from Reports).
-        add_action('wp_ajax_ogm_eqa_clear_error', [__CLASS__, 'ajax_clear_error']);
-        add_action('wp_ajax_ogm_eqa_clear_all_errors', [__CLASS__, 'ajax_clear_all_errors']);
+        // The host killed a part's request: the browser frees its lock.
+        add_action('wp_ajax_ogm_eqa_release_lock', [__CLASS__, 'ajax_release_lock']);
 
         // "Refresh models" button on the Settings page (AJAX — updates in place).
         add_action('wp_ajax_ogm_eqa_refresh_models', [__CLASS__, 'ajax_refresh_models']);
 
-        // Create/upgrade the cost-ledger table when the DB version changes.
+        // Create/upgrade the cost-ledger table, and run version upgrade steps.
         add_action('admin_init', [__CLASS__, 'maybe_upgrade']);
-
-        // Add QA column in normal Posts list table
-        add_action('admin_init', [__CLASS__, 'register_list_table_column']);
     }
 
     public static function defaults() {
         return [
             'provider'          => 'openai',
             'openai_api_key'    => '',
-            'openai_model'      => 'gpt-4o-mini',
+            'openai_model'      => self::RECOMMENDED_MODELS['openai'],
+            'openai_effort'     => '', // '' = Auto
             'anthropic_api_key' => '',
-            'anthropic_model'   => 'claude-haiku-4-5',
+            'anthropic_model'   => self::RECOMMENDED_MODELS['anthropic'],
+            'anthropic_effort'  => '',
             'max_output_tokens' => 1000,
             'monthly_budget_usd'=> 0, // 0 = no cap
-            // Custom scan instructions ('' = use the built-in default, which
-            // keeps improving with plugin updates).
+            // Custom typo & grammar instructions ('' = use the built-in
+            // default, which keeps improving with plugin updates).
             'custom_instructions' => '',
+            // Post types that show the Copydesk box.
             'post_types'        => ['post'],
             'strip_html'        => 1,
-            // Post statuses whose entry triggers a scan. Default: Scheduled.
-            'trigger_statuses'  => ['future'],
-            // Also re-scan when a post is saved again while already in a
-            // trigger status (content-hash dedup avoids redundant API calls).
-            'rescan_on_update'  => 1,
+            // Each "Check this post" click also asks for Editor's Notes. On for
+            // new installs; a site upgraded from 1.x keeps its choice (see
+            // maybe_upgrade_version()).
+            'notes_enabled'      => 1,
+            // Custom notes instructions ('' = use the built-in default).
+            'notes_instructions' => '',
+            // Notes may carry suggested wording to paste (2.1.0; on for every
+            // site). From 2.4.0 it is complete or left out: no blanks. From
+            // 2.5.0 only the paragraphs to add are drafted, always, in plain words.
+            'notes_wording'      => 1,
+            // How many paragraphs to add each check asks for (2.5.0): 1–3.
+            'notes_adds'         => self::ADDS_MAX,
+            // At most check_limit checks per post every check_window minutes
+            // (0 = no limit). Only checks that send a request count.
+            'check_limit'        => 3,
+            'check_window'       => 20,
         ];
     }
 
@@ -113,20 +297,16 @@ class OGM_Editorial_QA {
             $opts['openai_model'] = $opts['model'];
         }
 
-        // Migrate <= 1.5.0 boolean triggers to the trigger_statuses list.
-        if (!isset($opts['trigger_statuses'])) {
-            $ts = [];
-            // scan_on_schedule defaulted on, so treat "unset" as on.
-            if (!isset($opts['scan_on_schedule']) || !empty($opts['scan_on_schedule'])) {
-                $ts[] = 'future';
-            }
-            if (!empty($opts['scan_on_publish'])) {
-                $ts[] = 'publish';
-            }
-            $opts['trigger_statuses'] = $ts;
-            if (!isset($opts['rescan_on_update']) && isset($opts['scan_on_update_while_scheduled'])) {
-                $opts['rescan_on_update'] = $opts['scan_on_update_while_scheduled'] ? 1 : 0;
-            }
+        // A site upgraded from 1.x that never chose about Editor's Notes keeps
+        // them off (they were opt-in then); see maybe_upgrade_version().
+        if (!isset($opts['notes_enabled']) && get_option('ogm_eqa_notes_off_default') === '1') {
+            $opts['notes_enabled'] = 0;
+        }
+
+        // A site from before 1.16.0 that never saved Settings ran on that
+        // version's built-in models; keep them until the admin picks another.
+        if ((!isset($opts['openai_model']) || !isset($opts['anthropic_model'])) && self::is_legacy_install()) {
+            $opts += self::LEGACY_DEFAULT_MODELS;
         }
 
         $s = wp_parse_args($opts, self::defaults());
@@ -142,6 +322,15 @@ class OGM_Editorial_QA {
         return $s;
     }
 
+    /**
+     * True when this site ran a version before 1.16.0: its ledger is still at
+     * schema '1' (not yet upgraded), or maybe_upgrade() recorded the fact
+     * before moving the schema on. A fresh install is never "legacy".
+     */
+    private static function is_legacy_install() {
+        return get_option('ogm_eqa_legacy_defaults') === '1' || get_option('ogm_eqa_db_version') === '1';
+    }
+
     /** Active provider, sanitized to a known value. */
     public static function active_provider($s) {
         $p = (string)($s['provider'] ?? 'openai');
@@ -150,76 +339,774 @@ class OGM_Editorial_QA {
 
     /** Resolved API key for the active provider (settings or wp-config constant). */
     private static function active_api_key($s) {
-        return self::active_provider($s) === 'anthropic'
-            ? trim((string)($s['anthropic_api_key'] ?? ''))
-            : trim((string)($s['openai_api_key'] ?? ''));
+        return self::provider_api_key($s, self::active_provider($s));
+    }
+
+    /** A provider's API key (settings or wp-config constant), active or not. */
+    private static function provider_api_key($s, $provider) {
+        return trim((string)($s[$provider === 'anthropic' ? 'anthropic_api_key' : 'openai_api_key'] ?? ''));
     }
 
     /** Selected model for the active provider, with a sane fallback. */
     private static function active_model($s) {
-        if (self::active_provider($s) === 'anthropic') {
-            $m = trim((string)($s['anthropic_model'] ?? ''));
-            return $m !== '' ? $m : 'claude-haiku-4-5';
+        $provider = self::active_provider($s);
+        $m = trim((string)($s[$provider . '_model'] ?? ''));
+        return $m !== '' ? $m : self::RECOMMENDED_MODELS[$provider];
+    }
+
+    /** --------- Reasoning effort --------- */
+
+    /** The saved effort choice for the active provider ('' = Auto). */
+    private static function active_effort($s) {
+        $e = (string)($s[self::active_provider($s) . '_effort'] ?? '');
+        return in_array($e, self::EFFORT_LEVELS, true) ? $e : '';
+    }
+
+    /**
+     * Effort levels a model accepts, lowest → highest; [] = the model has no
+     * effort control (Copydesk then sends none). Live capability data from the
+     * last "Refresh models" wins when the provider supplied it; otherwise the
+     * built-in table below (from the providers' model pages, Nov 2026).
+     * Filterable: ogm_eqa_effort_levels.
+     *
+     * @return string[]
+     */
+    public static function effort_levels($provider, $model) {
+        $id = strtolower(trim((string)$model));
+        $live = self::models_cache($provider)['effort'];
+        if (isset($live[$id]) && is_array($live[$id])) {
+            $levels = $live[$id];
+        } else {
+            $levels = ($provider === 'anthropic') ? self::anthropic_effort_levels($id) : self::openai_effort_levels($id);
         }
-        $m = trim((string)($s['openai_model'] ?? ''));
-        return $m !== '' ? $m : 'gpt-4o-mini';
+        $levels = (array) apply_filters('ogm_eqa_effort_levels', $levels, $provider, (string)$model);
+        // Keep only known levels, in canonical order.
+        return array_values(array_intersect(self::EFFORT_LEVELS, array_map('strval', $levels)));
     }
 
-    /** --------- Triggering scans --------- */
-
-    public static function on_transition_post_status($new_status, $old_status, $post) {
-        if (!($post instanceof WP_Post)) return;
-
-        $s = self::settings();
-
-        $post_types = (array)($s['post_types'] ?? []);
-        if (!in_array($post->post_type, $post_types, true)) return;
-
-        // Only act when the post's NEW status is one the user chose to scan on.
-        $statuses = (array)($s['trigger_statuses'] ?? []);
-        if (!in_array($new_status, $statuses, true)) return;
-
-        // Fire on transition INTO a selected status, or — if enabled — on a
-        // re-save while already in one. The content hash dedups unchanged
-        // re-saves, so this won't waste API calls.
-        $entered = ($old_status !== $new_status);
-        $resaved = ($old_status === $new_status) && !empty($s['rescan_on_update']);
-        if (!$entered && !$resaved) return;
-
-        // Queue scan (async).
-        self::queue_scan($post->ID, get_current_user_id(), false);
-    }
-
-    public static function queue_scan($post_id, $user_id = 0, $force = false) {
-        $post_id = absint($post_id);
-        $user_id = absint($user_id);
-
-        if (!$post_id) return;
-
-        // Prefer Action Scheduler if available.
-        if (function_exists('as_enqueue_async_action')) {
-            $as_args = ['post_id' => $post_id, 'user_id' => $user_id, 'force' => $force ? 1 : 0];
-            // Skip if an identical scan is already queued (avoid piling up jobs
-            // on rapid re-saves). Mirrors the WP-Cron branch below.
-            if (function_exists('as_has_scheduled_action')
-                && as_has_scheduled_action(self::CRON_HOOK, $as_args, 'ogm_editorial_qa')) {
-                return;
+    /** OpenAI: `reasoning.effort` support by model family. */
+    private static function openai_effort_levels($id) {
+        if (strpos($id, 'chat') !== false) return []; // chat-latest aliases: no reasoning controls
+        if (preg_match('/^o\d/', $id)) return ['low', 'medium', 'high'];
+        if (!preg_match('/^gpt-(\d+)(?:\.(\d+))?/', $id, $v)) return [];
+        $major = (int)$v[1];
+        $minor = isset($v[2]) ? (int)$v[2] : 0;
+        if ($major >= 6) {
+            // GPT-6 Sol, Terra and Luna and GPT-6.1 Terra also take `none`;
+            // Astra and 6.1 Sol start at `low` (`none` is a 400). Any other
+            // GPT-6+ id (a future 6.x minor included): assume no `none`.
+            if (preg_match('/^gpt-6-(?:sol|terra|luna)(?:-|$)|^gpt-6\.1-terra(?:-|$)/', $id)) {
+                return ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
             }
-            as_enqueue_async_action(self::CRON_HOOK, $as_args, 'ogm_editorial_qa');
-            return;
+            return ['low', 'medium', 'high', 'xhigh', 'max'];
         }
+        if ($major === 5) {
+            if ($minor >= 6) return ['none', 'low', 'medium', 'high', 'xhigh', 'max'];
+            if ($minor >= 2) return ['none', 'low', 'medium', 'high', 'xhigh'];
+            if ($minor === 1) return ['none', 'low', 'medium', 'high'];
+            return ['minimal', 'low', 'medium', 'high']; // gpt-5, -mini, -nano
+        }
+        return []; // gpt-4.x and older: sampling models
+    }
 
-        // WP-Cron fallback
-        $args = [$post_id, $user_id, $force ? 1 : 0];
-        if (!wp_next_scheduled(self::CRON_HOOK, $args)) {
-            wp_schedule_single_event(time() + 10, self::CRON_HOOK, $args);
+    /** Anthropic: `output_config.effort` support by model family. */
+    private static function anthropic_effort_levels($id) {
+        // claude-<family>-<major>[-<minor>]; a dated suffix (8 digits) is not a minor.
+        if (!preg_match('/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-|$)/', $id, $v)) return [];
+        $major = (int)$v[2];
+        $minor = isset($v[3]) && $v[3] !== '' ? (int)$v[3] : 0;
+        if ($major >= 5) return ['low', 'medium', 'high', 'xhigh', 'max'];
+        if ($major === 4) {
+            if ($v[1] === 'opus' && $minor >= 7) return ['low', 'medium', 'high', 'xhigh', 'max'];
+            if ($minor === 6) return ['low', 'medium', 'high', 'max'];       // Opus 4.6, Sonnet 4.6
+            if ($v[1] === 'opus' && $minor === 5) return ['low', 'medium', 'high'];
+        }
+        return []; // Haiku 4.5, Sonnet 4.5 and older reject `effort`
+    }
+
+    /**
+     * Claude models that support adaptive thinking but leave it OFF unless
+     * asked (Opus 4.6–4.8, Sonnet 4.6). Claude 5 models think by default.
+     */
+    private static function anthropic_thinking_opt_in($model) {
+        return (bool) preg_match('/^claude-(?:opus-4-[678]|sonnet-4-6)(?:-|$)/', strtolower((string)$model));
+    }
+
+    /**
+     * The effort level to send: the admin's choice (or Auto's per-job default),
+     * moved to the nearest level the model accepts — ties go to the lower,
+     * cheaper level. '' when the model has no effort control.
+     */
+    public static function resolve_effort($provider, $model, $chosen, $job) {
+        $levels = self::effort_levels($provider, $model);
+        if (!$levels) return '';
+        $want = in_array($chosen, self::EFFORT_LEVELS, true) ? $chosen : (self::AUTO_EFFORT[$job] ?? 'low');
+        return self::nearest_effort($levels, $want);
+    }
+
+    /** Nearest supported level to $want (ties → the lower level). */
+    private static function nearest_effort(array $levels, $want) {
+        if (in_array($want, $levels, true)) return $want;
+        $rank = array_flip(self::EFFORT_LEVELS);
+        $best = $levels[0];
+        foreach ($levels as $l) {
+            if (abs($rank[$l] - $rank[$want]) < abs($rank[$best] - $rank[$want])) $best = $l;
+        }
+        return $best;
+    }
+
+    /**
+     * ['effort' => level|'', 'explicit' => bool] for one job ('scan' | 'notes').
+     * The Effort setting applies to Editor's Notes only (2.0.0): a typo check
+     * always uses Auto — thinking harder doesn't find more typos, it only
+     * makes the writer wait longer.
+     */
+    private static function request_effort($s, $job) {
+        $chosen = $job === 'notes' ? self::active_effort($s) : '';
+        return [
+            'effort'   => self::resolve_effort(self::active_provider($s), self::active_model($s), $chosen, $job),
+            'explicit' => $chosen !== '',
+        ];
+    }
+
+    /**
+     * Extra output-token headroom for thinking. Reasoning tokens come out of the
+     * same max_output_tokens / max_tokens cap as the answer, so without this a
+     * higher effort just truncates the report. It's a ceiling, not a charge —
+     * only tokens actually generated are billed.
+     */
+    private static function thinking_allowance($effort) {
+        $map = ['minimal' => 1000, 'low' => 2000, 'medium' => 6000, 'high' => 12000, 'xhigh' => 24000, 'max' => 32000];
+        return $map[$effort] ?? 0;
+    }
+
+    /**
+     * Per-attempt timeout (and retry policy) by effort: higher effort thinks
+     * longer. Long attempts aren't retried after a timeout — that only doubles
+     * the wait. $job 'notes' is interactive: single-shot on timeout, and a
+     * rate-limit/5xx reply is retried only when it came back fast, so one
+     * click never runs past the lock and the browser's wait.
+     */
+    private static function effort_request_options($effort, $job) {
+        if ($job === 'notes') {
+            $t = ['high' => 120, 'xhigh' => 170, 'max' => 170][$effort] ?? 90;
+            return ['timeout' => $t, 'attempts' => 2, 'retry_transport' => false, 'retry_within' => 15];
+        }
+        switch ($effort) {
+            case 'medium': return ['timeout' => 60,  'attempts' => 3, 'retry_transport' => true];
+            case 'high':   return ['timeout' => 90,  'attempts' => 2, 'retry_transport' => false];
+            case 'xhigh':  return ['timeout' => 150, 'attempts' => 2, 'retry_transport' => false];
+            case 'max':    return ['timeout' => 180, 'attempts' => 2, 'retry_transport' => false];
+            default:       return ['timeout' => 45,  'attempts' => 3, 'retry_transport' => true];
         }
     }
 
-    public static function scan_post_job($post_id, $user_id = 0, $force = 0) {
-        $post_id = absint($post_id);
-        $user_id = absint($user_id);
-        $force   = (int)$force === 1;
+    /**
+     * What to do when a typo check's reply was cut off. With reasoning on, the
+     * thinking allowance dwarfs Max output tokens (capped at MAX_TOKENS), and
+     * typo checks already think at the lowest useful level, so the model is
+     * the lever that helps; without reasoning, Max output tokens is.
+     */
+    private static function scan_truncated_message($effort) {
+        if (self::thinking_allowance((string)$effort) > 0) {
+            return 'The model’s reasoning used up the reply’s token budget before the typo report finished. Try again, or choose a different model in Copydesk → Settings.';
+        }
+        return 'The typo check hit the Max output tokens limit before the report finished. Raise "Max output tokens" in Copydesk → Settings → Advanced.';
+    }
+
+    /** Longest wall time request_json() can take with these options, in seconds. */
+    private static function request_wall_time(array $ro) {
+        $n = max(1, (int)($ro['attempts'] ?? 3));
+        $t = max(1, (int)($ro['timeout'] ?? 45));
+        // With retry_within, only a fast failure is retried.
+        $early = !empty($ro['retry_within']) ? min($t, (int)ceil((float)$ro['retry_within'])) : $t;
+        return $early * ($n - 1) + $t + intdiv($n * ($n - 1), 2); // + the 1 s, 2 s… backoff sleeps
+    }
+
+    /**
+     * Per-post in-flight lock: a transient holding a token (a part request
+     * uses its check id — see client_check_id() — else a random one). Returns
+     * the token, or '' while another request holds it. Not atomic — two
+     * requests in the same instant could both pass — but the button stays
+     * disabled while its check runs, so that takes two tabs clicked together.
+     */
+    private static function acquire_post_lock($name, $ttl, $tok = '') {
+        if (get_transient($name)) return '';
+        $tok = $tok !== '' ? $tok : bin2hex(random_bytes(8));
+        set_transient($name, $tok, max(1, (int)$ttl));
+        return $tok;
+    }
+
+    /** Release a lock only while this request still owns it (it may have expired and been retaken). */
+    private static function release_post_lock($name, $tok) {
+        if ($tok !== '' && get_transient($name) === $tok) delete_transient($name);
+    }
+
+    /**
+     * The check id the browser sent with a part request, or ''. It is also
+     * the part's lock value: a host that kills a slow request (e.g. at ~40 s)
+     * never lets PHP release its lock, so the browser sees the 502 and
+     * releases it with this id (ajax_release_lock) — and only its own lock.
+     */
+    private static function client_check_id() {
+        $t = isset($_POST['check_id']) ? strtolower(trim((string)wp_unslash($_POST['check_id']))) : '';
+        return preg_match('/^[a-f0-9]{32}$/', $t) ? $t : '';
+    }
+
+    /** --------- OpenAI background jobs --------- */
+
+    /**
+     * Whether a request to this provider/model runs as an OpenAI background
+     * job. Anthropic has no equivalent, so Claude requests stay direct. A
+     * model or account that refused background mode is remembered for a day.
+     * Filter: ogm_eqa_background (bool, $model).
+     */
+    private static function use_background($provider, $model) {
+        if ($provider !== 'openai') return false;
+        if (get_transient('ogm_eqa_no_bg_' . md5((string)$model))) return false;
+        return (bool) apply_filters('ogm_eqa_background', true, (string)$model);
+    }
+
+    /**
+     * Seconds a request waits on a background job before leaving it to later
+     * checks: a click waits briefly (quick models answer within it), a cron
+     * run longer — both well inside a 40 s host limit. Filter: ogm_eqa_inline_wait.
+     */
+    private static function inline_wait($context) {
+        return max(0, (int) apply_filters('ogm_eqa_inline_wait', $context === 'cron' ? 20 : 10, (string)$context));
+    }
+
+    private static function openai_headers($api_key) {
+        return ['Authorization' => 'Bearer ' . trim((string)$api_key), 'Content-Type' => 'application/json'];
+    }
+
+    /**
+     * Start an OpenAI background response. Returns its JSON (status queued or
+     * in_progress, with an id), or a WP_Error — code ogm_eqa_no_background
+     * when the model or account refuses background mode (the caller then makes
+     * a normal request).
+     */
+    private static function openai_start_background($api_key, array $body) {
+        $body['background'] = true;
+        $resp = self::request_json('https://api.openai.com/v1/responses', self::openai_headers($api_key), $body, self::BG_START_OPTS);
+        if (is_wp_error($resp)) return $resp;
+
+        $code = (int) wp_remote_retrieve_response_code($resp);
+        $json = json_decode((string) wp_remote_retrieve_body($resp), true);
+        if (!is_array($json)) {
+            return new WP_Error('ogm_eqa_bad_json', 'OpenAI returned a non-JSON response.');
+        }
+        $err = is_array($json['error'] ?? null) ? $json['error'] : [];
+        if ($code === 400 && preg_match('/\bbackground\b/i', (string)($err['param'] ?? '') . ' ' . (string)($err['message'] ?? ''))) {
+            set_transient('ogm_eqa_no_bg_' . md5((string)($body['model'] ?? '')), 1, DAY_IN_SECONDS);
+            return new WP_Error('ogm_eqa_no_background', 'This model can’t run in the background.');
+        }
+        if ($code < 200 || $code >= 300) {
+            return new WP_Error('ogm_eqa_http_error', sanitize_text_field((string)($err['message'] ?? ('OpenAI error (HTTP ' . $code . ').'))));
+        }
+        if (empty($json['id']) || !is_string($json['id'])) {
+            return new WP_Error('ogm_eqa_bad_json', 'OpenAI didn’t return an id for the request.');
+        }
+        return $json;
+    }
+
+    /**
+     * Check on a background response (one quick GET). Returns ['done' => false]
+     * while it's queued or running; ['done' => true, 'code', 'raw'] once it has
+     * finished, whatever the outcome (the parsers sort out completed /
+     * incomplete / failed); or a WP_Error. Code ogm_eqa_job_lost means OpenAI
+     * won't give the result (expired, or the key no longer works); any other
+     * error is a failed check, simply repeated next time.
+     */
+    private static function poll_openai_job($api_key, $id) {
+        $resp = wp_remote_get('https://api.openai.com/v1/responses/' . rawurlencode((string)$id), [
+            'timeout' => 15,
+            'headers' => self::openai_headers($api_key),
+        ]);
+        if (is_wp_error($resp)) return $resp;
+
+        $code = (int) wp_remote_retrieve_response_code($resp);
+        $raw  = (string) wp_remote_retrieve_body($resp);
+        $json = json_decode($raw, true);
+        if ($code >= 400 && $code < 500 && !in_array($code, [408, 409, 429], true)) {
+            $msg = is_array($json) ? (string)($json['error']['message'] ?? '') : '';
+            return new WP_Error('ogm_eqa_job_lost', $code === 404
+                ? 'OpenAI no longer has this request, so its result was lost. Please try again.'
+                : 'OpenAI wouldn’t return the result' . ($msg !== '' ? ': ' . sanitize_text_field($msg) : ' (HTTP ' . $code . ').'));
+        }
+        if (!is_array($json) || $code < 200 || $code >= 300) {
+            return new WP_Error('ogm_eqa_poll_failed', 'Couldn’t check on the AI request (HTTP ' . $code . ').');
+        }
+        $status = (string)($json['status'] ?? '');
+        if ($status === 'queued' || $status === 'in_progress') return ['done' => false, 'status' => $status];
+        return ['done' => true, 'code' => $code, 'raw' => $raw];
+    }
+
+    /**
+     * Ask OpenAI to stop a background response. Returns the usage it reports
+     * for the stopped request, if any — plus, for the request log (2.6.2), its
+     * 'status', processing 'tier' and 'reasoning_tokens'.
+     */
+    private static function openai_cancel($api_key, $id) {
+        $resp = wp_remote_post('https://api.openai.com/v1/responses/' . rawurlencode((string)$id) . '/cancel', [
+            'timeout' => 10,
+            'headers' => self::openai_headers($api_key),
+            'body'    => '{}',
+        ]);
+        $json = is_wp_error($resp) ? null : json_decode((string) wp_remote_retrieve_body($resp), true);
+        // The caller has claimed the job (its meta is gone), so nobody else
+        // will record it: count the usage of any ended response — cancelled,
+        // or one that had already finished (returned as-is).
+        $ended = in_array((string)($json['status'] ?? ''), ['cancelled', 'completed', 'incomplete', 'failed'], true);
+        $u = (is_array($json) && $ended && is_array($json['usage'] ?? null)) ? $json['usage'] : [];
+        return [
+            'input_tokens'     => (int)($u['input_tokens'] ?? 0),
+            'output_tokens'    => (int)($u['output_tokens'] ?? 0),
+            'reasoning_tokens' => (int)($u['output_tokens_details']['reasoning_tokens'] ?? 0),
+            'status'           => is_array($json) ? sanitize_key((string)($json['status'] ?? '')) : '',
+            'tier'             => is_array($json) ? sanitize_key((string)($json['service_tier'] ?? '')) : '',
+        ];
+    }
+
+    /**
+     * Seconds a background job may run before it's cancelled (2.6.2). A typo
+     * job: JOB_MAX_AGE (3 minutes from 2.6.3; 15 before) — typo checks run at
+     * Low and normally take seconds. Notes stop after 3 minutes, longer at a
+     * higher Effort (NOTES_MAX_AGE): a notes request still running by then
+     * has usually stalled at the provider, and waiting longer only keeps the
+     * writer waiting. Filter ogm_eqa_job_max_age ($seconds, 'scan'|'notes',
+     * $effort) changes it, within 1–60 minutes.
+     */
+    private static function job_max_age($meta_key, array $job) {
+        $kind   = $meta_key === self::META_NOTES_JOB ? 'notes' : 'scan';
+        $effort = (string)($job['effort'] ?? '');
+        $secs   = $kind === 'notes' ? (self::NOTES_MAX_AGE[$effort] ?? self::NOTES_MAX_AGE_DEFAULT) : self::JOB_MAX_AGE;
+        return max(60, min(3600, (int) apply_filters('ogm_eqa_job_max_age', $secs, $kind, $effort)));
+    }
+
+    /**
+     * Seconds a background job may sit in OpenAI's queue, never started,
+     * before it's sent again directly (2.6.3, rescue_job()). OpenAI starts a
+     * background request later than a direct one, and on a busy day it can
+     * leave one queued for many minutes; a normal one starts within a few
+     * seconds. Filter ogm_eqa_queue_max_wait ($seconds, 'scan'|'notes'): 0
+     * turns the rescue off; otherwise at least 10.
+     */
+    private static function queue_max_wait($meta_key) {
+        $kind = $meta_key === self::META_NOTES_JOB ? 'notes' : 'scan';
+        $secs = (int) apply_filters('ogm_eqa_queue_max_wait', self::QUEUE_MAX_WAIT, $kind);
+        return $secs <= 0 ? 0 : max(10, $secs);
+    }
+
+    /** "3 minutes" / "1 minute" for a cutoff in seconds. */
+    private static function minutes_phrase($secs) {
+        $n = max(1, (int) round($secs / 60));
+        return $n === 1 ? '1 minute' : $n . ' minutes';
+    }
+
+    /**
+     * Note when a background job was first seen running (2.6.2), for the
+     * request log's "waited" time: the time between starting it and this is
+     * time it sat in OpenAI's queue. A transient, never the job's meta (see
+     * advance_job()).
+     */
+    private static function note_job_running($id) {
+        $k = 'ogm_eqa_run_' . md5((string)$id);
+        if (get_transient($k) === false) set_transient($k, time(), 2 * HOUR_IN_SECONDS);
+    }
+
+    /** The first role of user $user_id ('none' without one), for the request log. */
+    private static function user_role($user_id) {
+        $user  = $user_id ? get_userdata((int)$user_id) : false;
+        $roles = ($user && !empty($user->roles)) ? array_values((array)$user->roles) : [];
+        return $roles ? sanitize_key((string)$roles[0]) : 'none';
+    }
+
+    /**
+     * Fingerprint of a request body (2.6.2): the first 12 hex digits of its
+     * SHA-256. Two requests with the same fingerprint sent the AI exactly
+     * the same thing — model, settings, instructions and text.
+     */
+    private static function body_fp(array $body) {
+        return substr(hash('sha256', (string) wp_json_encode($body)), 0, 12);
+    }
+
+    /**
+     * What a new background job stores about where it came from (2.6.2), for
+     * the request log: 'by' (the starter's role), 'uid' and 'fp' (body_fp()).
+     * Also notes a job OpenAI started on at once (start reply in_progress):
+     * it waited in no queue.
+     */
+    private static function job_origin($user_id, array $body, array $start) {
+        if (($start['status'] ?? '') === 'in_progress') self::note_job_running($start['id']);
+        return ['by' => self::user_role($user_id), 'uid' => (int)$user_id, 'fp' => self::body_fp($body)];
+    }
+
+    /**
+     * Add one finished background job to the request log (2.6.2), newest
+     * first, keeping REQUEST_LOG_MAX. $outcome is what advance_job() hands
+     * $finish: ['code', 'raw'], or a WP_Error (ogm_eqa_too_slow carries what
+     * openai_cancel() reported). Only derived numbers are kept, never the
+     * response. Two jobs finishing at the same instant may drop one entry —
+     * fine for a diagnostic.
+     */
+    private static function log_request($post_id, $meta_key, array $job, $outcome) {
+        $started = (int)($job['started'] ?? 0);
+        $seen    = get_transient('ogm_eqa_run_' . md5((string)$job['id']));
+        $e = [
+            't'      => time(),
+            'post'   => (int)$post_id,
+            'part'   => $meta_key === self::META_NOTES_JOB ? 'notes' : 'typos',
+            'model'  => sanitize_text_field((string)($job['model'] ?? '')),
+            'effort' => sanitize_key((string)($job['effort'] ?? '')),
+            'by'     => sanitize_key((string)($job['by'] ?? '')),
+            'uid'    => (int)($job['uid'] ?? 0),
+            'fp'     => preg_replace('/[^0-9a-f]/', '', (string)($job['fp'] ?? '')),
+            'took'   => $started ? max(0, time() - $started) : null,
+            'waited' => ($started && $seen !== false) ? max(0, (int)$seen - $started) : null,
+            'oa'     => null,
+            'tier'   => '',
+            'in'     => 0,
+            'out'    => 0,
+            'think'  => 0,
+            'end'    => '',
+        ];
+        if (is_wp_error($outcome)) {
+            $d = $outcome->get_error_data();
+            $d = is_array($d) ? $d : [];
+            $e['end']   = [
+                'ogm_eqa_too_slow'    => 'stopped',
+                'ogm_eqa_not_started' => 'unstarted', // 2.6.3: still queued at the cutoff
+                'ogm_eqa_replaced'    => 'replaced',
+                'ogm_eqa_resent'      => 'resent',    // 2.6.3: still queued, sent again directly
+            ][$outcome->get_error_code()] ?? 'lost';
+            $e['tier']  = (string)($d['tier'] ?? '');
+            $e['in']    = (int)($d['input_tokens'] ?? 0);
+            $e['out']   = (int)($d['output_tokens'] ?? 0);
+            $e['think'] = (int)($d['reasoning_tokens'] ?? 0);
+        } else {
+            $json = json_decode((string)($outcome['raw'] ?? ''), true);
+            $json = is_array($json) ? $json : [];
+            $u    = is_array($json['usage'] ?? null) ? $json['usage'] : [];
+            $e['end']   = sanitize_key((string)($json['status'] ?? ''));
+            $e['tier']  = sanitize_key((string)($json['service_tier'] ?? ''));
+            $e['in']    = (int)($u['input_tokens'] ?? 0);
+            $e['out']   = (int)($u['output_tokens'] ?? 0);
+            $e['think'] = (int)($u['output_tokens_details']['reasoning_tokens'] ?? 0);
+            if (is_numeric($json['created_at'] ?? null) && is_numeric($json['completed_at'] ?? null)) {
+                $e['oa'] = max(0, (int)$json['completed_at'] - (int)$json['created_at']);
+            }
+        }
+        self::append_request_log($e);
+        delete_transient('ogm_eqa_run_' . md5((string)$job['id']));
+    }
+
+    /** Put one entry at the top of the request log, keeping REQUEST_LOG_MAX. */
+    private static function append_request_log(array $e) {
+        $log = get_option(self::REQUEST_LOG, []);
+        $log = is_array($log) ? $log : [];
+        array_unshift($log, $e);
+        update_option(self::REQUEST_LOG, array_slice($log, 0, self::REQUEST_LOG_MAX), false);
+    }
+
+    /**
+     * Log the direct request a rescued job was sent as (2.6.3, rescue_job()):
+     * who started the check, how long the request took, and its tokens (a
+     * direct reply's thinking count isn't kept: think null). $fp is the
+     * job's fingerprint when the same request was sent, else ''.
+     */
+    private static function log_direct($post_id, $part, array $job, $model, $effort, $fp, $result, $secs) {
+        $u = is_wp_error($result) ? $result->get_error_data() : $result;
+        $u = is_array($u) ? $u : [];
+        self::append_request_log([
+            't'      => time(),
+            'post'   => (int)$post_id,
+            'part'   => $part === 'notes' ? 'notes' : 'typos',
+            'model'  => sanitize_text_field((string)$model),
+            'effort' => sanitize_key((string)$effort),
+            'by'     => sanitize_key((string)($job['by'] ?? '')),
+            'uid'    => (int)($job['uid'] ?? 0),
+            'fp'     => preg_replace('/[^0-9a-f]/', '', (string)$fp),
+            'took'   => max(0, (int) round($secs)),
+            'waited' => null,
+            'oa'     => null,
+            'tier'   => '',
+            'in'     => (int)($u['input_tokens'] ?? 0),
+            'out'    => (int)($u['output_tokens'] ?? 0),
+            'think'  => null,
+            'end'    => is_wp_error($result) ? 'direct_error' : 'direct',
+        ]);
+    }
+
+    /** A post's running job, read fresh from the database (another request may have just finished it), or null. */
+    private static function read_job($post_id, $meta_key) {
+        wp_cache_delete((int)$post_id, 'post_meta');
+        $job = get_post_meta((int)$post_id, $meta_key, true);
+        return (is_array($job) && !empty($job['id']) && is_string($job['id'])) ? self::restored($job) : null;
+    }
+
+    /**
+     * A value ready for post meta (2.5.0): every character outside the Basic
+     * Multilingual Plane (ASTRAL_RE) written as a hex entity such as
+     * &#x1f440;, through arrays. An older site's utf8mb3 tables can't hold
+     * one, and WordPress then refuses the whole value without an error —
+     * which lost the notes job of every story with an emoji in an embedded
+     * tweet. restored() turns them back on read.
+     */
+    private static function storable($v) {
+        if (is_array($v)) {
+            return array_map(function ($x) { return self::storable($x); }, $v);
+        }
+        if (!is_string($v) || !preg_match(self::ASTRAL_RE, $v)) return $v;
+        $out = preg_replace_callback(self::ASTRAL_RE, function ($m) {
+            return '&#x' . dechex(mb_ord($m[0], 'UTF-8')) . ';';
+        }, $v);
+        return is_string($out) ? $out : $v;
+    }
+
+    /** storable() undone: each hex entity of a character outside the BMP back to the character. */
+    private static function restored($v) {
+        if (is_array($v)) {
+            return array_map(function ($x) { return self::restored($x); }, $v);
+        }
+        if (!is_string($v) || strpos($v, '&#x') === false) return $v;
+        $out = preg_replace_callback('/&#x([0-9a-f]{5,6});/', function ($m) {
+            $cp = hexdec($m[1]);
+            return ($cp >= 0x10000 && $cp <= 0x10FFFF) ? mb_chr($cp, 'UTF-8') : $m[0];
+        }, $v);
+        return is_string($out) ? $out : $v;
+    }
+
+    /**
+     * A background job the database wouldn't store (2.5.0): stop it at once,
+     * and record whatever it used (usually nothing yet).
+     */
+    private static function stop_unstored_job($api_key, $id, $model, $post_id, $kind) {
+        global $wpdb;
+        self::debug_log($kind . ' job for post ' . (int)$post_id . ' not stored: ' . (string)($wpdb->last_error ?? ''));
+        $u = self::openai_cancel($api_key, $id);
+        if ($u['input_tokens'] || $u['output_tokens']) {
+            self::record_cost('openai', (string)$model, $post_id, $u['input_tokens'], $u['output_tokens'], $kind);
+        }
+    }
+
+    /**
+     * Take a finished job off its post so exactly one request records it —
+     * two tabs, or a tab and cron, may check the same job at once. The lock
+     * (left to expire: job ids are never reused) narrows the race, and the
+     * re-read after taking it makes a late second caller back off.
+     */
+    private static function claim_job($post_id, $meta_key, $id) {
+        $lock = 'ogm_eqa_fin_' . md5((string)$id);
+        $tok  = self::acquire_post_lock($lock, 60);
+        if ($tok === '') return false;
+        $cur = self::read_job($post_id, $meta_key);
+        if (!$cur || $cur['id'] !== $id) return false;
+        delete_post_meta((int)$post_id, $meta_key);
+        return true;
+    }
+
+    /**
+     * Check on a post's background job, waiting up to $wait seconds for it to
+     * finish (one check every 2 s). When it has finished — or OpenAI lost it,
+     * or it ran past job_max_age() and was cancelled — the one caller that
+     * claims it logs it (log_request()) and calls $finish($job, $outcome):
+     * $outcome is ['code', 'raw'] to parse, or a WP_Error whose data carries
+     * any usage. Returns 'none' (no job), 'pending', or what $finish returns.
+     *
+     * With $resend (2.6.3: the page's status checks and the cron backstop),
+     * a job OpenAI still hasn't started after queue_max_wait() is cancelled
+     * and sent again directly: rescue_job() calls $resend($job, $api_key,
+     * $request_options) and returns what it returns.
+     */
+    private static function advance_job($post_id, $meta_key, $wait, callable $finish, $resend = null) {
+        $deadline = microtime(true) + max(0, (int)$wait);
+        while (true) {
+            $job = self::read_job($post_id, $meta_key);
+            if (!$job) return 'none';
+
+            $key    = self::provider_api_key(self::settings(), 'openai');
+            $r      = self::poll_openai_job($key, $job['id']);
+            $lost   = is_wp_error($r) && $r->get_error_code() === 'ogm_eqa_job_lost';
+            $done   = !is_wp_error($r) && !empty($r['done']);
+            $queued = !is_wp_error($r) && ($r['status'] ?? '') === 'queued';
+            $age    = time() - (int)($job['started'] ?? 0);
+            $max    = self::job_max_age($meta_key, $job);
+            $old    = !$lost && !$done && $age > $max;
+            if (!is_wp_error($r) && ($r['status'] ?? '') === 'in_progress') self::note_job_running($job['id']);
+
+            $qwait = self::queue_max_wait($meta_key);
+            if ($resend && $queued && $qwait > 0 && $age >= $qwait && !self::$resent) {
+                $out = self::rescue_job($post_id, $meta_key, $job, $key, $finish, $resend);
+                if ($out !== null) return $out;
+            }
+
+            if ($lost || $done || $old) {
+                if (!self::claim_job($post_id, $meta_key, $job['id'])) return 'pending'; // another request is finishing it
+                if ($old) {
+                    $r = new WP_Error($queued ? 'ogm_eqa_not_started' : 'ogm_eqa_too_slow', self::cutoff_message($meta_key, $max, $queued), self::openai_cancel($key, $job['id']));
+                }
+                self::log_request($post_id, $meta_key, $job, $r);
+                return $finish($job, $r);
+            }
+            if (microtime(true) + 2 > $deadline) return 'pending';
+            sleep(2);
+        }
+    }
+
+    /**
+     * What the box says when a job is stopped at its cutoff. A job OpenAI
+     * never started (2.6.3) gets no settings advice: its queue was busy, and
+     * a lower Effort wouldn't have helped. Effort applies to notes only.
+     */
+    private static function cutoff_message($meta_key, $max, $never_started) {
+        if ($never_started) {
+            return 'OpenAI still hadn’t started on this after ' . self::minutes_phrase($max) . ' — its queue was busy — so Copydesk stopped waiting. Try again in a minute.';
+        }
+        return 'The AI was still working after ' . self::minutes_phrase($max) . ', so Copydesk stopped it. Try again, or choose '
+            . ($meta_key === self::META_NOTES_JOB ? 'a lower Effort' : 'a faster model') . ' in Copydesk → Settings.';
+    }
+
+    /**
+     * Request options for a job sent again directly (2.6.3): the usual
+     * timeout for its effort, but one attempt — a timeout isn't retried; a
+     * rate-limit/5xx reply only when it came back fast — since the page is
+     * waiting, and a host may cut a long request off anyway.
+     */
+    private static function rescue_request_options($meta_key, $effort) {
+        $ro = self::effort_request_options((string)$effort, $meta_key === self::META_NOTES_JOB ? 'notes' : 'scan');
+        return ['timeout' => (int)$ro['timeout'], 'attempts' => 2, 'retry_transport' => false, 'retry_within' => 10];
+    }
+
+    /**
+     * A background job OpenAI hasn't started after queue_max_wait() (2.6.3):
+     * cancel it (a request that never started isn't billed) and send the
+     * same request directly. OpenAI starts background requests later than
+     * direct ones, and on a busy day leaves some queued for many minutes.
+     *
+     * The part's lock holds the job's check id throughout, and its run is
+     * open: the box keeps showing the part as running (run_in_flight()) and
+     * a new check of it waits. A direct request has to finish within the
+     * host's limit (some stop PHP at ~40 s); if it's cut off, the run is
+     * left open, and once the lock expires settle_cut_off_run() says so.
+     * One rescue per page request (self::$resent): two direct requests in
+     * a row could run past that limit.
+     *
+     * Returns null when the lock is taken (leave the job be for now),
+     * 'pending' when another request is finishing the job, else what
+     * $finish (the job ended on its own after all) or $resend returns.
+     */
+    private static function rescue_job($post_id, $meta_key, array $job, $key, callable $finish, callable $resend) {
+        $part = $meta_key === self::META_NOTES_JOB ? 'notes' : 'typos';
+        $tok  = (string)($job['check_id'] ?? '');
+        $tok  = preg_match('/^[a-f0-9]{32}$/', $tok) ? $tok : bin2hex(random_bytes(16));
+        $ro   = self::rescue_request_options($meta_key, (string)($job['effort'] ?? ''));
+        $lock = 'ogm_eqa_' . $part . '_lock_' . (int)$post_id;
+        if (self::acquire_post_lock($lock, self::request_wall_time($ro) + 30, $tok) === '') return null;
+        if (!self::claim_job($post_id, $meta_key, $job['id'])) {
+            self::release_post_lock($lock, $tok);
+            return 'pending';
+        }
+        $job['check_id'] = $tok;
+        update_post_meta((int)$post_id, $part === 'notes' ? self::META_NOTES_RUN : self::META_TYPOS_RUN, ['id' => $tok, 'done' => false]);
+        self::$resent = true;
+        try {
+            $u = self::openai_cancel($key, $job['id']);
+            if (in_array($u['status'], ['completed', 'incomplete', 'failed'], true)) {
+                // It ended on its own just now: finish it as usual.
+                $r = self::poll_openai_job($key, $job['id']);
+                if (!is_wp_error($r) && !empty($r['done'])) {
+                    self::log_request($post_id, $meta_key, $job, $r);
+                    return $finish($job, $r);
+                }
+            }
+            // Whatever it used (if it started after all) is still billed.
+            // (Should the cancel itself fail, OpenAI may still run the job;
+            // its cost then goes unrecorded — rare, and never the result.)
+            if ($u['input_tokens'] || $u['output_tokens']) {
+                self::record_cost('openai', (string)($job['model'] ?? ''), $post_id, $u['input_tokens'], $u['output_tokens'], $part === 'notes' ? 'notes' : 'scan');
+            }
+            self::log_request($post_id, $meta_key, $job, new WP_Error('ogm_eqa_resent', '', $u));
+            ignore_user_abort(true);
+            @set_time_limit(self::request_wall_time($ro) + 15);
+            return $resend($job, $key, $ro);
+        } finally {
+            self::release_post_lock($lock, $tok);
+        }
+    }
+
+    /** OpenAI request tuning: reasoning effort, or temperature for sampling models. */
+    private static function apply_openai_effort(array &$body, $model, $effort, $temperature) {
+        if (self::effort_levels('openai', $model)) {
+            // Reasoning models reject temperature whenever effort isn't `none`.
+            $body['reasoning'] = ['effort' => $effort !== '' ? $effort : 'low'];
+        } else {
+            $body['temperature'] = (float)$temperature;
+        }
+    }
+
+    /**
+     * Anthropic request tuning: output_config.effort where supported. Claude
+     * models reject non-default temperature, so none is ever sent. For models
+     * that only think when asked, an explicit effort choice also turns on
+     * adaptive thinking — otherwise "High" would change almost nothing.
+     */
+    private static function apply_anthropic_effort(array &$body, $model, $effort, $explicit) {
+        if ($effort === '') return;
+        $body['output_config']['effort'] = $effort;
+        if ($explicit && self::anthropic_thinking_opt_in($model)) {
+            $body['thinking'] = ['type' => 'adaptive'];
+        }
+    }
+
+    /** --------- The typo & grammar check --------- */
+
+    /** The prepared text a post's typo check sends, and its hash. */
+    private static function typos_material($post, $s) {
+        $prepared = self::prepare_text_for_scan($post->post_title, $post->post_content, !empty($s['strip_html']));
+        return ['text' => $prepared, 'hash' => hash('sha256', $prepared)];
+    }
+
+    /**
+     * Signature of a typo result: what was checked, and how. A check of an
+     * unchanged post with the same settings reuses the stored result rather
+     * than paying for the same answer again.
+     */
+    private static function typos_sig($s, $hash) {
+        return hash('sha256', implode('|', [
+            (string)$hash,
+            self::active_provider($s),
+            self::active_model($s),
+            self::request_effort($s, 'scan')['effort'],
+            max(self::MIN_TOKENS, min(self::MAX_TOKENS, (int)$s['max_output_tokens'])),
+            hash('sha256', self::typo_instructions()),
+        ]));
+    }
+
+    /** Mark a part's run for check $check_id finished (its result or error is stored). */
+    private static function mark_run_done($post_id, $meta_key, $check_id) {
+        $run = get_post_meta($post_id, $meta_key, true);
+        if ($check_id !== '' && is_array($run) && ($run['id'] ?? '') === $check_id) {
+            update_post_meta($post_id, $meta_key, ['id' => $check_id, 'done' => true]);
+        }
+    }
+
+    /** A typo check ended before any result: store the error and close its run. */
+    private static function typos_fail($post_id, $check_id, $message) {
+        self::store_error($post_id, $message);
+        self::mark_run_done($post_id, self::META_TYPOS_RUN, (string)$check_id);
+    }
+
+    /**
+     * Run a post's typo & grammar check (one AI request) for check $check_id.
+     * With OpenAI the request runs as a background job: started here and
+     * waited on for up to $wait seconds; if it's still running, the page's
+     * status checks — or the POLL_HOOK backstop — finish it.
+     */
+    private static function run_typos($post_id, $user_id, $check_id, $wait) {
+        $post_id  = absint($post_id);
+        $user_id  = absint($user_id);
+        $check_id = (string)$check_id;
 
         $post = get_post($post_id);
         if (!$post || !($post instanceof WP_Post)) return;
@@ -232,75 +1119,144 @@ class OGM_Editorial_QA {
 
         if ($api_key === '') {
             $const = $provider === 'anthropic' ? 'OGM_EQA_ANTHROPIC_API_KEY' : 'OGM_EQA_OPENAI_API_KEY';
-            self::store_error($post_id, sprintf('Missing %s API key. Configure it in Copydesk → Settings, or define %s in wp-config.php.', ucfirst($provider), $const));
+            self::typos_fail($post_id, $check_id, sprintf('Missing %s API key. Configure it in Copydesk → Settings, or define %s in wp-config.php.', ucfirst($provider), $const));
             return;
         }
 
-        $post_types = (array)($s['post_types'] ?? []);
-        if (!in_array($post->post_type, $post_types, true)) return;
-
-        // Never transmit password-gated content. Clear any stale QA meta so the
-        // badges/report don't keep describing content we can no longer verify
-        // (otherwise a prior scan's result/error would linger forever).
+        // Never transmit password-gated content. (The check refuses these up
+        // front; this covers a password added since.) Clear any stale QA meta
+        // so the box doesn't keep describing content we can no longer verify.
         if ((string)$post->post_password !== '') {
-            foreach ([self::META_REPORT, self::META_ISSUE_COUNT, self::META_ERROR, self::META_ERROR_GMT, self::META_HASH, self::META_LAST_SCANNED_GM, self::META_MODEL] as $mk) {
+            foreach ([self::META_REPORT, self::META_ISSUE_COUNT, self::META_ERROR, self::META_ERROR_GMT, self::META_HASH, self::META_LAST_SCANNED_GM, self::META_MODEL, self::META_TYPOS_SIG] as $mk) {
                 delete_post_meta($post_id, $mk);
             }
+            self::mark_run_done($post_id, self::META_TYPOS_RUN, $check_id);
             return;
         }
 
-        $prepared = self::prepare_text_for_scan($post->post_title, $post->post_content, !empty($s['strip_html']));
-        $hash = hash('sha256', $prepared);
-
-        $prev_hash = (string)get_post_meta($post_id, self::META_HASH, true);
-
-        if (!$force && $prev_hash && hash_equals($prev_hash, $hash)) {
-            // Content unchanged, skip scan.
-            return;
-        }
+        $m          = self::typos_material($post, $s);
+        $prepared   = $m['text'];
+        $hash       = $m['hash'];
+        $max_tokens = (int)$s['max_output_tokens'];
+        $effort     = self::request_effort($s, 'scan');
 
         delete_post_meta($post_id, self::META_ERROR);
         delete_post_meta($post_id, self::META_ERROR_GMT);
 
-        // Optional monthly budget guardrail — stop before spending past the cap.
-        $budget = (float)($s['monthly_budget_usd'] ?? 0);
-        if ($budget > 0 && self::month_spend_micros() >= (int) round($budget * 1000000)) {
-            self::store_error($post_id, sprintf('Monthly scan budget of $%s reached — this scan was skipped. Raise it in Copydesk → Settings.', number_format($budget, 2)));
+        // Monthly budget guardrail — stop before spending past the cap.
+        $over = self::budget_message($s);
+        if ($over !== '') {
+            self::typos_fail($post_id, $check_id, $over);
             return;
         }
 
-        $max_tokens = (int)$s['max_output_tokens'];
+        $job = [
+            'provider'   => $provider,
+            'model'      => $model,
+            'effort'     => (string)$effort['effort'],
+            'hash'       => $hash,
+            'max_tokens' => $max_tokens,
+            'sig'        => self::typos_sig($s, $hash),
+            'user_id'    => $user_id,
+            'check_id'   => $check_id,
+        ];
+
+        if (self::use_background($provider, $model)) {
+            $running = self::read_job($post_id, self::META_SCAN_JOB);
+            if ($running && hash_equals((string)($running['hash'] ?? ''), $hash) && ($running['model'] ?? '') === $model) {
+                // This version is already being checked (another tab): wait on
+                // that job rather than paying for the same check twice.
+                self::mark_run_done($post_id, self::META_TYPOS_RUN, $check_id);
+                if (self::advance_scan_job($post_id, $wait) === 'pending') self::schedule_job_poll($post_id);
+                return;
+            }
+            if ($running && self::claim_job($post_id, self::META_SCAN_JOB, $running['id'])) {
+                // An older version is still being checked; its report would be
+                // stale on arrival. Stop it (what it used so far is still billed).
+                $u = self::openai_cancel($api_key, $running['id']);
+                if ($u['input_tokens'] || $u['output_tokens']) {
+                    self::record_cost('openai', (string)$running['model'], $post_id, $u['input_tokens'], $u['output_tokens']);
+                }
+                self::log_request($post_id, self::META_SCAN_JOB, $running, new WP_Error('ogm_eqa_replaced', '', $u));
+                self::mark_run_done($post_id, self::META_TYPOS_RUN, (string)($running['check_id'] ?? ''));
+            }
+
+            $body  = self::openai_typo_body($prepared, $model, $max_tokens, $effort);
+            $start = self::openai_start_background($api_key, $body);
+            if (!is_wp_error($start)) {
+                // The checked text rides along: the hallucination guard checks
+                // the report against exactly what was sent. Removed when the job ends.
+                $extra = ['id' => $start['id'], 'started' => time(), 'text' => $prepared] + self::job_origin($user_id, $body, $start);
+                if (!update_post_meta($post_id, self::META_SCAN_JOB, wp_slash(self::storable($job + $extra)))) {
+                    // 2.5.0: the database refused the job (see storable()): stop it.
+                    self::stop_unstored_job($api_key, $start['id'], $model, $post_id, 'scan');
+                    self::typos_fail($post_id, $check_id, self::STORE_FAILED);
+                    return;
+                }
+                if (self::advance_scan_job($post_id, $wait) === 'pending') self::schedule_job_poll($post_id);
+                return;
+            }
+            if ($start->get_error_code() !== 'ogm_eqa_no_background') {
+                self::typos_fail($post_id, $check_id, $start->get_error_message());
+                return;
+            }
+            // This model or account can't run in the background: a direct request.
+        }
+
+        // Higher effort = longer requests; give PHP room for every attempt.
+        $ro = self::effort_request_options($effort['effort'], 'scan');
+        @set_time_limit($ro['timeout'] * $ro['attempts'] + 15);
+
         $result = ($provider === 'anthropic')
-            ? self::call_anthropic_for_typos($prepared, $api_key, $model, $max_tokens)
-            : self::call_openai_for_typos($prepared, $api_key, $model, $max_tokens);
+            ? self::call_anthropic_for_typos($prepared, $api_key, $model, $max_tokens, $effort)
+            : self::call_openai_for_typos($prepared, $api_key, $model, $max_tokens, $effort);
+
+        self::apply_scan_result($post_id, $job, $result);
+    }
+
+    /**
+     * Store a typo check's outcome: the report and its cost, or the error.
+     * $job carries provider, model, effort, hash, sig, user_id and check_id.
+     */
+    private static function apply_scan_result($post_id, array $job, $result) {
+        $provider = (string)$job['provider'];
+        $model    = (string)$job['model'];
+        $hash     = (string)$job['hash'];
+        $user_id  = (int)($job['user_id'] ?? 0);
+        $check_id = (string)($job['check_id'] ?? '');
 
         if (is_wp_error($result)) {
-            // Even failed/truncated scans bill tokens — keep the ledger (and
+            // Even failed/truncated checks bill tokens — keep the ledger (and
             // the monthly budget cap) honest by recording the attached usage.
             $u = $result->get_error_data();
             if (is_array($u) && (!empty($u['input_tokens']) || !empty($u['output_tokens']))) {
                 self::record_cost($provider, $model, $post_id, (int)$u['input_tokens'], (int)$u['output_tokens']);
             }
-            self::store_error($post_id, $result->get_error_message());
+            delete_post_meta($post_id, self::META_TYPOS_SIG);
+            self::typos_fail($post_id, $check_id, $result->get_error_message());
             return;
         }
 
         $report = trim((string)$result['report']);
         if ($report === '') {
-            self::store_error($post_id, 'AI returned an empty report (parsing failure or blocked response).');
+            delete_post_meta($post_id, self::META_TYPOS_SIG);
+            self::typos_fail($post_id, $check_id, 'AI returned an empty report (parsing failure or blocked response).');
             return;
         }
 
-        $issue_count = self::count_numbered_issues($report);
-        if (preg_match('/^no obvious typos detected\.?$/i', $report)) {
-            $issue_count = 0;
-        }
+        $issue_count = self::is_clean_report($report) ? 0 : self::count_numbered_issues($report);
 
-        update_post_meta($post_id, self::META_REPORT, $report);
+        // A result that arrives after its run was settled as cut off replaces that error.
+        delete_post_meta($post_id, self::META_ERROR);
+        delete_post_meta($post_id, self::META_ERROR_GMT);
+        update_post_meta($post_id, self::META_REPORT, self::storable($report));
         update_post_meta($post_id, self::META_ISSUE_COUNT, $issue_count);
         update_post_meta($post_id, self::META_LAST_SCANNED_GM, gmdate('Y-m-d H:i:s'));
         update_post_meta($post_id, self::META_HASH, $hash);
         update_post_meta($post_id, self::META_MODEL, $model);
+        if (!empty($job['sig'])) {
+            update_post_meta($post_id, self::META_TYPOS_SIG, (string)$job['sig']);
+        }
 
         // Record token usage + estimated cost in the ledger (for the Costs tab).
         $in  = (int)($result['input_tokens'] ?? 0);
@@ -309,15 +1265,114 @@ class OGM_Editorial_QA {
             self::record_cost($provider, $model, $post_id, $in, $out);
             $micros = self::cost_micros($model, $in, $out);
             update_post_meta($post_id, self::META_COST, $micros === null ? '' : (int)$micros);
+        } else {
+            delete_post_meta($post_id, self::META_COST);
         }
 
         if ($user_id) {
             update_post_meta($post_id, '_ogm_eqa_last_trigger_user_id', $user_id);
         }
+        self::mark_run_done($post_id, self::META_TYPOS_RUN, $check_id);
+    }
+
+    /** True for the report of a clean post (either wording: 2.0+ or earlier). */
+    private static function is_clean_report($report) {
+        $r = trim((string)$report);
+        return (bool) preg_match('/^no obvious typos detected\.?$/i', $r) || $r === self::NO_TYPOS;
+    }
+
+    /**
+     * Check on a post's typo job, waiting up to $wait seconds. Returns 'none'
+     * (no job), 'pending' (still running), or 'done' (its result is stored).
+     */
+    private static function advance_scan_job($post_id, $wait, $rescue = false) {
+        $resend = $rescue ? function ($job, $key, $ro) use ($post_id) { return self::resend_typos($post_id, $job, $key, $ro); } : null;
+        return self::advance_job($post_id, self::META_SCAN_JOB, $wait, function ($job, $outcome) use ($post_id) {
+            $result = is_wp_error($outcome)
+                ? $outcome
+                : self::parse_openai_typos($outcome['code'], $outcome['raw'], (string)($job['text'] ?? ''), (string)($job['effort'] ?? ''));
+            $post = get_post($post_id);
+            if (!$post || (string)$post->post_password !== '') {
+                // Gone, or password-protected since the check started: keep no
+                // report about it, but the tokens were still billed.
+                $u = is_wp_error($result) ? $result->get_error_data() : $result;
+                if (is_array($u) && (!empty($u['input_tokens']) || !empty($u['output_tokens']))) {
+                    self::record_cost('openai', (string)$job['model'], $post_id, (int)$u['input_tokens'], (int)$u['output_tokens']);
+                }
+                self::mark_run_done($post_id, self::META_TYPOS_RUN, (string)($job['check_id'] ?? ''));
+                return 'done';
+            }
+            self::apply_scan_result($post_id, $job, $result);
+            return 'done';
+        }, $resend);
+    }
+
+    /**
+     * Send a typo job OpenAI never started as a direct request (2.6.3,
+     * rescue_job()): the same request — the job carries the text it checks —
+     * unless the post is gone or password-protected now, or the budget is
+     * spent. Returns 'done'.
+     */
+    private static function resend_typos($post_id, array $job, $key, array $ro) {
+        $check_id = (string)($job['check_id'] ?? '');
+        $post     = get_post($post_id);
+        if (!$post || (string)$post->post_password !== '') {
+            self::mark_run_done($post_id, self::META_TYPOS_RUN, $check_id);
+            return 'done';
+        }
+        $s    = self::settings();
+        $over = self::budget_message($s);
+        if ($over !== '') {
+            self::typos_fail($post_id, $check_id, $over);
+            return 'done';
+        }
+        $text   = (string)($job['text'] ?? '');
+        $model  = (string)($job['model'] ?? '');
+        $max    = (int)($job['max_tokens'] ?? $s['max_output_tokens']);
+        $effort = ['effort' => (string)($job['effort'] ?? ''), 'explicit' => false];
+        $t0     = microtime(true);
+        $result = self::call_openai_for_typos($text, (string)$key, $model, $max, $effort, $ro);
+        self::log_direct($post_id, 'typos', $job, $model, $effort['effort'], self::body_fp(self::openai_typo_body($text, $model, $max, $effort)), $result, microtime(true) - $t0);
+        self::apply_scan_result($post_id, $job, $result);
+        return 'done';
+    }
+
+    /**
+     * Backstop: check on a post's background jobs in a minute, from cron
+     * (Action Scheduler when present), in case the page that started them is
+     * gone — every job gets finished and billed. $dedupe false when called
+     * from the check itself: Action Scheduler counts the running action as
+     * already scheduled.
+     */
+    private static function schedule_job_poll($post_id, $dedupe = true) {
+        $post_id = absint($post_id);
+        if (function_exists('as_schedule_single_action')) {
+            $args = ['post_id' => $post_id];
+            if ($dedupe && function_exists('as_has_scheduled_action') && as_has_scheduled_action(self::POLL_HOOK, $args, 'ogm_editorial_qa')) {
+                return;
+            }
+            as_schedule_single_action(time() + 60, self::POLL_HOOK, $args, 'ogm_editorial_qa');
+            return;
+        }
+        if (!wp_next_scheduled(self::POLL_HOOK, [$post_id])) {
+            wp_schedule_single_event(time() + 60, self::POLL_HOOK, [$post_id]);
+        }
+    }
+
+    /** Cron: finish a post's typo and notes jobs, and check again later while either runs. */
+    public static function job_poll($post_id) {
+        $post_id = absint($post_id);
+        $wait    = intdiv(self::inline_wait('cron'), 2);
+        self::$resent = false;
+        $typos   = self::advance_scan_job($post_id, $wait, true);
+        $notes   = self::advance_notes_job($post_id, $wait, true);
+        if ($typos === 'pending' || $notes['state'] === 'pending') {
+            self::schedule_job_poll($post_id, false);
+        }
     }
 
     private static function store_error($post_id, $message) {
-        update_post_meta($post_id, self::META_ERROR, sanitize_text_field((string)$message));
+        update_post_meta($post_id, self::META_ERROR, self::storable(sanitize_text_field((string)$message)));
         // The failure gets its OWN timestamp — META_LAST_SCANNED_GM always
         // means "last SUCCESSFUL scan", so dismissing an alert can never
         // present a failure time as a successful verification.
@@ -339,15 +1394,35 @@ class OGM_Editorial_QA {
         return $wpdb->prefix . 'ogm_eqa_costs';
     }
 
-    /** Create/upgrade the ledger table when DB_VERSION changes (cheap option check). */
+    /**
+     * Create/upgrade the ledger table when DB_VERSION changes (cheap option check).
+     *
+     * dbDelta() reports success even when MySQL refused the CREATE/ALTER, so the
+     * version is only recorded after SHOW TABLES / SHOW COLUMNS prove the schema
+     * is really there. A failed attempt retries at most hourly.
+     */
     public static function maybe_upgrade() {
+        self::maybe_upgrade_version();
         if (get_option('ogm_eqa_db_version') === self::DB_VERSION) return;
+
+        // Remember a pre-1.16 site before the schema version moves on (see
+        // settings()); only needed while its saved settings lack a model.
+        if (get_option('ogm_eqa_db_version') === '1') {
+            $saved = get_option(self::OPT_KEY, []);
+            if (!is_array($saved) || !isset($saved['openai_model']) || !isset($saved['anthropic_model'])) {
+                update_option('ogm_eqa_legacy_defaults', '1');
+            }
+        }
+
+        if (get_transient('ogm_eqa_db_retry')) return;
 
         global $wpdb;
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         $table   = self::costs_table();
         $charset = $wpdb->get_charset_collate();
         // dbDelta is whitespace/format sensitive — keep two spaces after PRIMARY KEY.
+        // `kind` (1.16.0) is last so existing tables gain it via a plain ADD COLUMN;
+        // its DEFAULT labels every earlier row 'scan', which is what they all were.
         $sql = "CREATE TABLE $table (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   created_gmt datetime NOT NULL,
@@ -357,13 +1432,78 @@ class OGM_Editorial_QA {
   input_tokens int unsigned NOT NULL DEFAULT 0,
   output_tokens int unsigned NOT NULL DEFAULT 0,
   cost_micros bigint(20) DEFAULT NULL,
+  kind varchar(20) NOT NULL DEFAULT 'scan',
   PRIMARY KEY  (id),
   KEY created_gmt (created_gmt),
   KEY model (model),
   KEY post_id (post_id)
 ) $charset;";
         dbDelta($sql);
-        update_option('ogm_eqa_db_version', self::DB_VERSION);
+        $db_error = (string)$wpdb->last_error; // the verification queries below reset it
+
+        $found    = (string)$wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table)));
+        $has_kind = ($found !== '' && strtolower($found) === strtolower($table))
+            ? (string)$wpdb->get_var("SHOW COLUMNS FROM `$table` LIKE 'kind'") === 'kind'
+            : false;
+
+        if ($has_kind) {
+            update_option('ogm_eqa_db_version', self::DB_VERSION);
+            delete_transient('ogm_eqa_db_retry');
+        } else {
+            set_transient('ogm_eqa_db_retry', 1, HOUR_IN_SECONDS);
+            self::debug_log('Cost-ledger schema could not be verified after dbDelta. ' . $db_error);
+        }
+    }
+
+    /**
+     * One-time steps when the plugin's version changes (option
+     * ogm_eqa_version records the last one run). A fresh install just
+     * records the version.
+     *
+     * To 2.0.0 (automatic scans removed): unschedule the old scan hooks,
+     * hand any job still running to the job_poll backstop so it's finished
+     * and billed, and keep Editor's Notes off on a site that never chose
+     * (they were opt-in before; settings() reads the flag, so the saved
+     * settings themselves aren't rewritten).
+     */
+    private static function maybe_upgrade_version() {
+        $from = (string)get_option('ogm_eqa_version', '');
+        if ($from === OGM_EQA_VERSION) return;
+
+        // The explicit false matters: register_settings() (also on admin_init,
+        // and first) registers a default for OPT_KEY, which get_option()
+        // returns when no default is passed — a fresh site that never ran the
+        // activation hook (a network-activated subsite) would look upgraded.
+        $existing = $from !== '' || get_option('ogm_eqa_db_version', false) !== false || get_option(self::OPT_KEY, false) !== false;
+        if ($existing && ($from === '' || version_compare($from, '2.0.0', '<'))) {
+            foreach ([self::LEGACY_SCAN_HOOK, self::LEGACY_POLL_HOOK] as $hook) {
+                if (function_exists('as_unschedule_all_actions')) {
+                    as_unschedule_all_actions($hook);
+                }
+                wp_unschedule_hook($hook);
+            }
+
+            global $wpdb;
+            $ids = $wpdb->get_col($wpdb->prepare(
+                "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key IN (%s, %s) LIMIT 100",
+                self::META_SCAN_JOB,
+                self::META_NOTES_JOB
+            ));
+            foreach ((array)$ids as $pid) {
+                self::schedule_job_poll((int)$pid);
+            }
+
+            $saved = get_option(self::OPT_KEY, []);
+            if (!is_array($saved) || !isset($saved['notes_enabled'])) {
+                update_option('ogm_eqa_notes_off_default', '1');
+            }
+        }
+        update_option('ogm_eqa_version', OGM_EQA_VERSION);
+    }
+
+    /** True once the ledger's `kind` column is verified to exist (see maybe_upgrade). */
+    private static function ledger_has_kind() {
+        return (int)get_option('ogm_eqa_db_version') >= 2;
     }
 
     /**
@@ -371,8 +1511,29 @@ class OGM_Editorial_QA {
      * list-price approximations; override precisely via the filter.
      */
     public static function model_prices() {
+        // Standard (non-batch, short-prompt) list prices, Nov 2026. Matched by
+        // longest prefix, so dated snapshots inherit their family's price.
         $prices = [
-            // OpenAI
+            // OpenAI — GPT-6
+            'gpt-6-astra'   => ['in' => 10.00, 'out' => 50.00],
+            'gpt-6.1-sol'   => ['in' => 2.00, 'out' => 10.00],
+            'gpt-6-sol'     => ['in' => 2.00, 'out' => 10.00],
+            'gpt-6.1-terra' => ['in' => 1.00, 'out' => 5.00],
+            'gpt-6-luna'    => ['in' => 0.10, 'out' => 0.50],
+            // OpenAI — GPT-5.x
+            'gpt-5.6-sol'   => ['in' => 4.00, 'out' => 20.00],
+            'gpt-5.6-terra' => ['in' => 2.00, 'out' => 12.00],
+            'gpt-5.6-luna'  => ['in' => 0.20, 'out' => 1.20],
+            'gpt-5.5'       => ['in' => 5.00, 'out' => 30.00],
+            'gpt-5.4'       => ['in' => 2.50, 'out' => 15.00],
+            'gpt-5.4-mini'  => ['in' => 0.75, 'out' => 4.50],
+            'gpt-5.4-nano'  => ['in' => 0.20, 'out' => 1.25],
+            'gpt-5.2'       => ['in' => 1.75, 'out' => 14.00],
+            'gpt-5.1'       => ['in' => 1.25, 'out' => 10.00],
+            'gpt-5'         => ['in' => 1.25, 'out' => 10.00],
+            'gpt-5-mini'    => ['in' => 0.25, 'out' => 2.00],
+            'gpt-5-nano'    => ['in' => 0.05, 'out' => 0.40],
+            // OpenAI — older
             'gpt-4o-mini'   => ['in' => 0.15, 'out' => 0.60],
             'gpt-4o'        => ['in' => 2.50, 'out' => 10.00],
             'gpt-4.1-nano'  => ['in' => 0.10, 'out' => 0.40],
@@ -380,14 +1541,21 @@ class OGM_Editorial_QA {
             'gpt-4.1'       => ['in' => 2.00, 'out' => 8.00],
             'o4-mini'       => ['in' => 1.10, 'out' => 4.40],
             'o3-mini'       => ['in' => 1.10, 'out' => 4.40],
-            // Anthropic
-            'claude-3-5-haiku'  => ['in' => 0.80, 'out' => 4.00],
-            'claude-haiku-4-5'  => ['in' => 1.00, 'out' => 5.00],
+            // Anthropic — Claude 5
+            'claude-fable-5-2'  => ['in' => 8.00, 'out' => 40.00],
+            'claude-fable-5'    => ['in' => 10.00, 'out' => 50.00], // 5 and 5.1
+            'claude-mythos-5-2' => ['in' => 8.00, 'out' => 40.00],
+            'claude-mythos-5'   => ['in' => 10.00, 'out' => 50.00],
+            'claude-opus-5-5'   => ['in' => 4.00, 'out' => 20.00],
+            'claude-opus-5'     => ['in' => 5.00, 'out' => 25.00],
+            'claude-sonnet-5'   => ['in' => 2.00, 'out' => 10.00], // 5 and 5.5
+            'claude-haiku-5-5'  => ['in' => 0.10, 'out' => 0.50],
+            // Anthropic — Claude 4
+            'claude-opus-4'     => ['in' => 5.00, 'out' => 25.00], // 4.5–4.8
             'claude-sonnet-4-5' => ['in' => 3.00, 'out' => 15.00],
             'claude-sonnet-4-6' => ['in' => 3.00, 'out' => 15.00],
-            'claude-opus-4-6'   => ['in' => 5.00, 'out' => 25.00],
-            'claude-opus-4-8'   => ['in' => 5.00, 'out' => 25.00],
-            'claude-fable-5'    => ['in' => 10.00, 'out' => 50.00],
+            'claude-haiku-4-5'  => ['in' => 1.00, 'out' => 5.00],
+            'claude-3-5-haiku'  => ['in' => 0.80, 'out' => 4.00],
         ];
         return apply_filters('ogm_eqa_model_prices', $prices);
     }
@@ -396,9 +1564,13 @@ class OGM_Editorial_QA {
     private static function price_for($model) {
         $model = strtolower(trim((string)$model));
         if ($model === '') return null;
+        // "-pro" models cost many times their base model — never let them
+        // inherit the base price (the budget cap would undercount them).
+        $is_pro = (bool) preg_match('/-pro(?:-|$)/', $model);
         $best = null; $best_len = -1;
         foreach (self::model_prices() as $key => $p) {
             $k = strtolower($key);
+            if ($is_pro && !preg_match('/-pro(?:-|$)/', $k)) continue;
             if (strpos($model, $k) === 0 && strlen($k) > $best_len && isset($p['in'], $p['out'])) {
                 $best = $p; $best_len = strlen($k);
             }
@@ -425,22 +1597,29 @@ class OGM_Editorial_QA {
         return (int) round(((int)$in) * $p['in'] + ((int)$out) * $p['out']);
     }
 
-    /** Append a ledger row for one scan. cost_micros is NULL when unpriced. */
-    private static function record_cost($provider, $model, $post_id, $in, $out) {
+    /**
+     * Append a ledger row for one AI request. $kind is 'scan' (typo scan) or
+     * 'notes' (Editor's Notes).
+     */
+    private static function record_cost($provider, $model, $post_id, $in, $out, $kind = 'scan') {
         global $wpdb;
-        $wpdb->insert(
-            self::costs_table(),
-            [
-                'created_gmt'   => gmdate('Y-m-d H:i:s'),
-                'provider'      => substr((string)$provider, 0, 20),
-                'model'         => substr((string)$model, 0, 100),
-                'post_id'       => (int)$post_id,
-                'input_tokens'  => max(0, (int)$in),
-                'output_tokens' => max(0, (int)$out),
-                'cost_micros'   => self::cost_micros($model, $in, $out), // int or null
-            ],
-            ['%s', '%s', '%s', '%d', '%d', '%d', '%d']
-        );
+        $row = [
+            'created_gmt'   => gmdate('Y-m-d H:i:s'),
+            'provider'      => substr((string)$provider, 0, 20),
+            'model'         => substr((string)$model, 0, 100),
+            'post_id'       => (int)$post_id,
+            'input_tokens'  => max(0, (int)$in),
+            'output_tokens' => max(0, (int)$out),
+            'cost_micros'   => self::cost_micros($model, $in, $out), // always an int (fallback price)
+        ];
+        $fmt = ['%s', '%s', '%s', '%d', '%d', '%d', '%d'];
+        // Only label the row once the column is verified — an unverified schema
+        // must never break the ledger the monthly budget cap depends on.
+        if (self::ledger_has_kind()) {
+            $row['kind'] = ($kind === 'notes') ? 'notes' : 'scan';
+            $fmt[] = '%s';
+        }
+        $wpdb->insert(self::costs_table(), $row, $fmt);
     }
 
     /** Sum of estimated cost (micro-USD) since the start of the current UTC month. */
@@ -458,8 +1637,40 @@ class OGM_Editorial_QA {
     /** --------- Text prep + AI call --------- */
 
     private static function prepare_text_for_scan($title, $content, $strip_html = true) {
-        $title = (string)$title;
+        $title   = self::clean_title($title);
+        $content = self::clean_body($content, $strip_html);
+        return "TITLE:\n{$title}\n\nBODY:\n{$content}\n";
+    }
+
+    /** Title cleanup shared by the typo check and Editor's Notes. */
+    private static function clean_title($title) {
+        $title = html_entity_decode((string)$title, ENT_QUOTES | ENT_HTML5, get_bloginfo('charset') ?: 'UTF-8');
+        if (function_exists('normalizer_normalize')) {
+            $title = normalizer_normalize($title, Normalizer::FORM_C);
+        }
+        $title = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{2060}\x{FEFF}]/u', '', $title);
+        $title = preg_replace('/[ \t\x{00A0}\x{202F}]+/u', ' ', $title);
+        return trim($title);
+    }
+
+    /**
+     * Body cleanup shared by the typo scan and Editor's Notes: plain text with
+     * one block (paragraph, heading, list item, cell) per line.
+     *
+     * $for_notes: the typo scan drops quoted material (never "correct"
+     * someone else's words); Editor's Notes keeps it, because whether the story
+     * already quotes a response or a source is exactly what notes must know.
+     * For the same reason notes mark linked text as ⟦text⟧ — never the URL.
+     */
+    private static function clean_body($content, $strip_html = true, $for_notes = false) {
         $content = (string)$content;
+
+		// Editor's Notes: show which words are links (the URL itself is dropped
+		// below, as everywhere), so notes don't ask for a source the story
+		// already links — and adding a link changes the notes' content hash.
+		if ($for_notes) {
+			$content = preg_replace('#<a\b[^>]*\shref\s*=[^>]*>(.*?)</a>#is', '⟦$1⟧', $content);
+		}
 
 		// Keep classic-editor [caption] TEXT before strip_shortcodes() would
 		// delete it — caption typos are content too. The inner <img> markup is
@@ -479,11 +1690,17 @@ class OGM_Editorial_QA {
 			return preg_replace('#\s(?:href|src|srcset|data-[a-z0-9_-]+)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s>]+)#i', '', $m[0]);
 		}, $content);
 
-		// Remove ALL blockquote content, innermost-first so nested quotes can't
-		// leak their inner text, substituting a newline as a block boundary.
-		do {
-			$content = preg_replace('#<blockquote\b[^>]*>(?:(?!<blockquote\b).)*?</blockquote>#is', "\n", $content, -1, $bq_count);
-		} while ($bq_count);
+		if ($for_notes) {
+			// Keep the quoted text, but on its own line(s): an opening tag
+			// straight after text would otherwise glue the two together.
+			$content = preg_replace('#<blockquote\b[^>]*>#i', "\n", $content);
+		} else {
+			// Remove ALL blockquote content, innermost-first so nested quotes can't
+			// leak their inner text, substituting a newline as a block boundary.
+			do {
+				$content = preg_replace('#<blockquote\b[^>]*>(?:(?!<blockquote\b).)*?</blockquote>#is', "\n", $content, -1, $bq_count);
+			} while ($bq_count);
+		}
 
 		// Remove <script>/<style> blocks WITH their contents — embed code
 		// (e.g. video players) is never proofreadable text. Always, even when
@@ -503,23 +1720,35 @@ class OGM_Editorial_QA {
         }
 
 		$content = html_entity_decode($content, ENT_QUOTES | ENT_HTML5, get_bloginfo('charset') ?: 'UTF-8');
-		$title   = html_entity_decode($title, ENT_QUOTES | ENT_HTML5, get_bloginfo('charset') ?: 'UTF-8');
 
 		// Normalize Unicode (collapse equivalent forms)
 		if (function_exists('normalizer_normalize')) {
 			$content = normalizer_normalize($content, Normalizer::FORM_C);
-			$title   = normalizer_normalize($title, Normalizer::FORM_C);
 		}
 
 		// Remove invisible characters: soft hyphen (&shy;), zero-widths,
 		// LRM/RLM direction marks, word joiner, BOM. These otherwise create
 		// "change 'X' to 'X'"-looking findings or silently drop real ones.
 		$content = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{2060}\x{FEFF}]/u', '', $content);
-		$title   = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{2060}\x{FEFF}]/u', '', $title);
+
+		// A line that is only a web address is an embed (WordPress turns it
+		// into a video, post or tweet card), not text (2.2.2). The typo check
+		// drops it; Editor's Notes see only which site it's from, marked as
+		// already linked. Either way the address itself is never sent.
+		$content = preg_replace_callback('/^[ \t\x{00A0}\x{202F}]*(https?:\/\/[^\s<>"]+)[ \t\r\x{00A0}\x{202F}]*$/imu', function ($m) use ($for_notes) {
+			if (!$for_notes) return '';
+			$host = strtolower((string) wp_parse_url($m[1], PHP_URL_HOST));
+			$host = preg_replace('/^www\./', '', $host);
+			return $host !== '' ? '⟦embedded link from ' . $host . '⟧' : '⟦embedded link⟧';
+		}, $content);
 
 		// Normalize whitespace (fold NBSP variants into plain spaces).
 		$content = preg_replace('/[ \t\x{00A0}\x{202F}]+/u', ' ', $content);
 		$content = preg_replace("/\n{3,}/u", "\n\n", $content);
+		if ($for_notes) {
+			// A linked image or icon leaves an empty marker behind.
+			$content = preg_replace('/⟦\s*⟧/u', '', $content);
+		}
 		$content = trim($content);
 
 		// Cap body length sent to the provider (cost + privacy guard). Filterable;
@@ -531,27 +1760,37 @@ class OGM_Editorial_QA {
 			$content = rtrim(preg_replace('/\S+$/u', '', mb_substr($content, 0, $max_chars)));
 		}
 
-		$title = preg_replace('/[ \t\x{00A0}\x{202F}]+/u', ' ', $title);
-		$title = trim($title);
-
-        return "TITLE:\n{$title}\n\nBODY:\n{$content}\n";
+        return $content;
     }
 
 /**
  * POST JSON with limited retry/backoff on transient provider errors
  * (rate limits, 5xx, overloaded). Returns the wp_remote_post response or a
- * WP_Error. Runs in a background job, so a short blocking backoff is fine.
+ * WP_Error. A short blocking backoff is fine for background scans.
+ *
+ * $opts (defaults = the typo scan's behavior):
+ *   timeout         seconds per attempt (45)
+ *   attempts        total tries (3)
+ *   retry_transport also retry transport failures such as timeouts (true) —
+ *                   false for interactive requests, where a retry after a
+ *                   timeout only doubles the wait.
+ *   retry_within    seconds (0 = no limit): retry a rate-limit/5xx reply only
+ *                   when its attempt took at most this long — a slow failure
+ *                   followed by a full second attempt is too long to wait for.
  */
-private static function request_json($endpoint, array $headers, array $body) {
+private static function request_json($endpoint, array $headers, array $body, array $opts = []) {
     $args = [
-        'timeout' => 45,
+        'timeout' => (int)($opts['timeout'] ?? 45),
         'headers' => $headers,
         'body'    => wp_json_encode($body),
     ];
 
-    $max  = 3;
+    $max  = max(1, (int)($opts['attempts'] ?? 3));
+    $retry_transport = (bool)($opts['retry_transport'] ?? true);
+    $retry_within    = (float)($opts['retry_within'] ?? 0);
     $resp = null;
     for ($attempt = 1; $attempt <= $max; $attempt++) {
+        $t0   = microtime(true);
         $resp = wp_remote_post($endpoint, $args);
 
         if (!is_wp_error($resp)) {
@@ -559,6 +1798,11 @@ private static function request_json($endpoint, array $headers, array $body) {
             if (!in_array($code, self::RETRY_STATUSES, true)) {
                 return $resp; // success or a non-retryable error — caller handles it
             }
+            if ($retry_within > 0 && microtime(true) - $t0 > $retry_within) {
+                return $resp; // a slow failure: report it rather than wait all over again
+            }
+        } elseif (!$retry_transport) {
+            return $resp;
         }
 
         if ($attempt < $max) {
@@ -573,22 +1817,38 @@ private static function request_json($endpoint, array $headers, array $body) {
 public static function default_typo_instructions() {
     return <<<SYS
 Return ONLY structured JSON that matches the provided schema.
-Detect ONLY objective technical typos:
+Detect ONLY objective errors a copy editor would fix without debate:
 - Misspellings
 - Duplicated words ("the the")
 - Broken capitalization ONLY when a capital letter appears in the MIDDLE of a word ("thE", "wOrld"). NEVER suggest lowercasing the first letter of a word. Proper nouns (names, places, brands, organizations such as "White House"), acronyms, all-caps labels/headings (e.g. "WATCH:"), and the first word of any sentence or line are correctly capitalized — do NOT flag them. A word written in ALL CAPITALS anywhere (emphasis, acronym, heading) is intentional — never flag a fully-uppercase word. Do NOT enforce title case or headline style. When unsure about capitalization, do not report it.
-- Clearly broken punctuation ("??", "!!", "..")
-- Do NOT provide any corrections relating to quotation marks or apostrophes, either curly or straight. Do NOT mention any of these characters: " ' “ ” ‘ ’
+- Clearly broken punctuation ("??", "!!", "..", a space before a comma)
+- Clear grammar errors (type "grammar"): the wrong form of a word (its/it's, their/there/they're, your/you're, then/than, loose/lose) when the sentence leaves no doubt; a missing or extra small word ("went the store" → "went to the store"); subject–verb agreement ("the senators was"); a wrong verb form ("had went"). Make the smallest change that fixes it.
+- A typo that spells another real word (type "spelling"): a word one or two letters off from the word the sentence clearly needs, especially when the text uses the right phrase elsewhere ("the sate budget" where the text elsewhere says "the state budget") or the sentence makes no sense as written ("form the start", "an untied front"). Never flag a word that makes sense as written.
+- The text contradicting itself (type "conflict"): the same fact given two different ways — two ages for one person, or two dates, counts, or amounts for the very same thing. Put one version in 'bad' and the other in 'good', each copied VERBATIM from the text and just long enough to recognize ("Doe, 52" and "Doe, 54"). Report only a clear contradiction about the same thing, never two different things that happen to have different numbers. A name spelled two ways is a spelling issue, not a conflict.
+- Do NOT provide any corrections relating to quotation marks or apostrophes, either curly or straight. Do NOT mention any of these characters: " ' “ ” ‘ ’ (an its/it's fix is the one exception).
+Out of scope — never report: style or preference (comma choices, passive voice, sentence fragments and other news style, who/whom, split infinitives, word choice that is merely weaker); how a brand or product is styled ("Youtube", "Iphone"); compound-word choices ("screen shot", "e-mail"); tone, politics, or substance.
+Names: never change a name of a person, organization, brand, product, show, or place into a different name — names change and new ones appear, and your knowledge may be out of date. Flag a name only when it is clearly misspelled (swapped, missing, or doubled letters), or spelled differently from the same name elsewhere in this text.
 Text inside quotation marks is someone's verbatim quote. Within quotes, report ONLY clear misspellings of ordinary words; never flag slang, grammar, capitalization, or repeated punctuation ("!!", "??") inside a quotation.
-Numbers: never rewrite numbers, change digits, or enforce number style (numerals vs words, AP style). Flag a number only when its formatting is objectively broken (e.g. "10,00" as a thousands grouping, "$5.00.00"), and if the intended value is not obvious, do not report it.
-Do not report a correctly-spelled word as the wrong word for its context (their/there, to/too, affect/effect) — word choice is out of scope.
+Numbers: never rewrite numbers, change digits, or enforce number style (numerals vs words, AP style). Flag a number only when its formatting is objectively broken (e.g. "10,00" as a thousands grouping, "$5.00.00"), and if the intended value is not obvious, do not report it. (A conflict changes nothing: it only points out the two versions.)
 The text preserves line breaks. A capitalized word at the start of a line begins a new heading or paragraph — never treat it as a mid-sentence error, even if the previous line ended without a period.
 The text may be cut off at the very end — never flag the final word of the input.
-Copy each 'bad' value VERBATIM from the text — never paraphrase, shorten, or re-space it. If it does not appear character-for-character in the text, do not report it.
-Report each distinct issue exactly ONCE. If the same typo occurs in several places, one report covers all of them. Never list the same bad/good pair twice.
-Only report an issue when you are CONFIDENT it is a genuine typo; when in doubt, leave it out. An empty issues list is a perfectly good answer.
+Text in the form [TK: …] is a placeholder the writer hasn't filled in yet. Never flag it.
+Copy each 'bad' value (and a conflict's 'good') VERBATIM from the text — never paraphrase, shorten, or re-space it. Keep it short: just the words that change, plus a neighbor or two when needed to make the fix clear. If it does not appear character-for-character in the text, do not report it.
+Report each distinct issue exactly ONCE. If the same error occurs in several places, one report covers all of them. Never list the same bad/good pair twice.
+Only report an issue when you are CONFIDENT it is a genuine error; when in doubt, leave it out. An empty issues list is a perfectly good answer.
 No commentary. No "no correction needed". No political/tone/style remarks.
 SYS;
+}
+
+/**
+ * What a typo request sends as its input: today's date, then the prepared
+ * TITLE/BODY text. The date is added here — never to the prepared text — so
+ * it can't change the content hash, the reuse signature, or the haystack the
+ * hallucination guard checks against. It helps the model leave alone names
+ * newer than its training (a network that renamed itself, say).
+ */
+private static function typo_input($text) {
+    return "Today's date: " . wp_date('F j, Y') . "\n\n" . (string)$text;
 }
 
 /**
@@ -596,20 +1856,60 @@ SYS;
  * (Settings → Advanced), otherwise the built-in default above.
  */
 private static function typo_instructions() {
-    $custom = trim((string)(self::settings()['custom_instructions'] ?? ''));
+    $custom = self::custom_prompt(self::settings()['custom_instructions'] ?? '', self::default_typo_instructions());
     return $custom !== '' ? $custom : self::default_typo_instructions();
 }
 
-private static function call_openai_for_typos($text, $api_key, $model, $max_output_tokens) {
-    $endpoint = 'https://api.openai.com/v1/responses';
+/**
+ * Prompt text as stored/compared: browsers submit textarea line breaks as
+ * CRLF, so normalize to "\n" before anything else.
+ */
+private static function normalize_prompt($text) {
+    return trim(sanitize_textarea_field(str_replace(["\r\n", "\r"], "\n", (string)$text)));
+}
 
+/**
+ * A stored custom prompt, or '' when it's really the built-in default. Before
+ * 1.16.0 every Settings save stored the default with CRLF line breaks, which
+ * then never matched and froze the site on that copy; this treats such a
+ * copy as the default again, so prompt improvements reach the site.
+ */
+private static function custom_prompt($stored, $default) {
+    $custom = trim(str_replace(["\r\n", "\r"], "\n", (string)$stored));
+    if ($custom === '' || $custom === self::normalize_prompt($default)) return '';
+    // A copy of an earlier built-in default is the default too: a site that
+    // last saved Settings before 1.16.0 holds the 1.x default, which no
+    // longer matches once the default changes (2.0.0, 2.1.0).
+    if (in_array(hash('sha256', $custom), self::PAST_DEFAULT_PROMPTS, true)) return '';
+    return $custom;
+}
+
+/**
+ * $effort: ['effort' => level|'', 'explicit' => bool] from request_effort();
+ * null = Auto (resolved here, for direct callers).
+ */
+private static function call_openai_for_typos($text, $api_key, $model, $max_output_tokens, $effort = null, $ro = null) {
+    if (!is_array($effort)) {
+        $effort = ['effort' => self::resolve_effort('openai', $model, '', 'scan'), 'explicit' => false];
+    }
+    $resp = self::request_json('https://api.openai.com/v1/responses', self::openai_headers($api_key),
+        self::openai_typo_body($text, $model, $max_output_tokens, $effort),
+        is_array($ro) ? $ro : self::effort_request_options($effort['effort'], 'scan'));
+    if (is_wp_error($resp)) return $resp;
+
+    return self::parse_openai_typos((int) wp_remote_retrieve_response_code($resp), (string) wp_remote_retrieve_body($resp), $text, $effort['effort']);
+}
+
+/** The OpenAI request body for a typo check ($effort as in call_openai_for_typos()). */
+private static function openai_typo_body($text, $model, $max_output_tokens, array $effort) {
     $instructions = self::typo_instructions();
 
 $body = [
     'model' => $model,
     'instructions' => $instructions,
-    'input' => $text,
-    'max_output_tokens' => max(self::MIN_TOKENS, min(self::MAX_TOKENS, (int)$max_output_tokens)),
+    'input' => self::typo_input($text),
+    // The admin's cap is for the report itself; thinking gets its own headroom.
+    'max_output_tokens' => max(self::MIN_TOKENS, min(self::MAX_TOKENS, (int)$max_output_tokens)) + self::thinking_allowance($effort['effort']),
 
     // Structured output (Responses API: text.format)
     'text' => [
@@ -644,6 +1944,8 @@ $body = [
                                         'duplicate_word',
                                         'broken_capitalization',
                                         'broken_punctuation',
+                                        'grammar',
+                                        'conflict',
                                     ],
                                 ],
                                 'bad' => [
@@ -665,28 +1967,20 @@ $body = [
     ],
 ];
 
-    // Model-family request tuning:
-    // - Reasoning models (o*, gpt-5*) spend hidden reasoning tokens from the
-    //   same max_output_tokens budget — cap that at low effort so the budget
-    //   goes to the actual report. (These models reject `temperature`.)
-    // - Sampling models get temperature 0: typo extraction should be
-    //   deterministic, not creative.
-    if (preg_match('/^o\d/i', $model) || strpos($model, 'gpt-5') === 0) {
-        $body['reasoning'] = ['effort' => 'low'];
-    } else {
-        $body['temperature'] = 0;
-    }
+    // Model-family request tuning: reasoning models (o-series, GPT-5/6) get
+    // the chosen effort (Auto = low); sampling models get temperature 0 —
+    // typo extraction should be deterministic, not creative.
+    self::apply_openai_effort($body, $model, $effort['effort'], 0);
+    return $body;
+}
 
-    $resp = self::request_json($endpoint, [
-        'Authorization' => 'Bearer ' . trim($api_key),
-        'Content-Type'  => 'application/json',
-    ], $body);
-    if (is_wp_error($resp)) return $resp;
-
-    $code = (int) wp_remote_retrieve_response_code($resp);
-    $raw  = (string) wp_remote_retrieve_body($resp);
-
-    $json = json_decode($raw, true);
+/**
+ * Turn an OpenAI typo-scan reply (direct, or a finished background job) into
+ * ['report', 'input_tokens', 'output_tokens'] or a WP_Error that carries the
+ * usage. $text is what was scanned (the hallucination guard checks against it).
+ */
+private static function parse_openai_typos($code, $raw, $text, $effort) {
+    $json = json_decode((string)$raw, true);
     if (!is_array($json)) {
         return new WP_Error('ogm_eqa_bad_json', 'OpenAI returned non-JSON response.');
     }
@@ -702,6 +1996,9 @@ $body = [
         'output_tokens' => (int)($usage['output_tokens'] ?? 0),
     ];
 
+    $failed = self::openai_job_failure($json, $usage_data);
+    if ($failed) return $failed;
+
     // Truncation: HTTP 200 but the token cap cut the response (reasoning
     // models can spend the whole budget before emitting any JSON). Surface an
     // actionable message instead of a generic parse error; carry usage so the
@@ -709,7 +2006,7 @@ $body = [
     if (($json['status'] ?? '') === 'incomplete') {
         $reason = (string)($json['incomplete_details']['reason'] ?? 'unknown');
         if ($reason === 'max_output_tokens') {
-            return new WP_Error('ogm_eqa_truncated', 'The scan hit the Max output tokens limit before the report finished (reasoning models spend this budget on hidden reasoning too). Raise "Max output tokens" in Copydesk → Settings → Advanced.', $usage_data);
+            return new WP_Error('ogm_eqa_truncated', self::scan_truncated_message((string)$effort), $usage_data);
         }
         return new WP_Error('ogm_eqa_incomplete', 'OpenAI returned an incomplete response (' . sanitize_text_field($reason) . ').', $usage_data);
     }
@@ -733,6 +2030,22 @@ $body = [
         'input_tokens'  => $usage_data['input_tokens'],
         'output_tokens' => $usage_data['output_tokens'],
     ];
+}
+
+/**
+ * A background response that ended without an answer (status failed or
+ * cancelled) as a WP_Error carrying its usage; null otherwise.
+ */
+private static function openai_job_failure(array $json, array $usage) {
+    $status = (string)($json['status'] ?? '');
+    if ($status === 'failed') {
+        $msg = is_array($json['error'] ?? null) ? (string)($json['error']['message'] ?? '') : '';
+        return new WP_Error('ogm_eqa_failed', 'OpenAI couldn’t finish this request' . ($msg !== '' ? ': ' . sanitize_text_field($msg) : '.'), $usage);
+    }
+    if ($status === 'cancelled') {
+        return new WP_Error('ogm_eqa_cancelled', 'The AI request was cancelled before it finished.', $usage);
+    }
+    return null;
 }
 
 /**
@@ -774,10 +2087,14 @@ private static function build_report_from_issues($issues, $haystack = '') {
         $loc  = isset($iss['location']) ? (string)$iss['location'] : '';
         $bad  = isset($iss['bad']) ? trim((string)$iss['bad']) : '';
         $good = isset($iss['good']) ? trim((string)$iss['good']) : '';
+        // 2.2.0: "conflict" — the text gives the same fact two ways. 'bad'
+        // and 'good' are the two versions; both must be in the text.
+        $conflict = (string)($iss['type'] ?? '') === 'conflict';
 
         // Only actionable changes.
         if ($bad === '' || $good === '' || $bad === $good) continue;
         if ($loc !== 'TITLE' && $loc !== 'BODY') continue;
+        if ($conflict && $norm($bad) === $norm($good)) continue;
 
         // Drop unhelpful capitalization "fixes" that lowercase a word's first
         // letter (proper nouns, headings, sentence/line starts). The scanner
@@ -793,14 +2110,18 @@ private static function build_report_from_issues($issues, $haystack = '') {
             $in_title = mb_strpos($title_hay, $nbad) !== false;
             $in_body  = mb_strpos($body_hay, $nbad) !== false;
             if (!$in_title && !$in_body) continue;
+            if ($conflict && mb_strpos($title_hay, $norm($good)) === false && mb_strpos($body_hay, $norm($good)) === false) continue;
             if ($loc === 'TITLE' && !$in_title) $loc = 'BODY';
             if ($loc === 'BODY' && !$in_body)  $loc = 'TITLE';
-        } elseif ($hay !== '' && mb_strpos($hay, $nbad) === false) {
+        } elseif ($hay !== '' && (mb_strpos($hay, $nbad) === false || ($conflict && mb_strpos($hay, $norm($good)) === false))) {
             continue;
         }
 
-        // Dedup: models sometimes return the same finding more than once.
-        $key = $loc . '|' . $norm($bad) . '|' . $norm($good);
+        // Dedup: models sometimes return the same finding more than once
+        // (a conflict either way round).
+        $pair = [$norm($bad), $norm($good)];
+        if ($conflict) sort($pair);
+        $key = ($conflict ? 'conflict' : $loc) . '|' . $pair[0] . '|' . $pair[1];
         if (isset($seen[$key])) continue;
         $seen[$key] = true;
 
@@ -808,11 +2129,13 @@ private static function build_report_from_issues($issues, $haystack = '') {
         $bad_esc  = str_replace(["\r", "\n"], [' ', ' '], $bad);
         $good_esc = str_replace(["\r", "\n"], [' ', ' '], $good);
 
-        $lines[] = sprintf("%d. %s: change '%s' to '%s'", $n, $loc, $bad_esc, $good_esc);
+        $lines[] = $conflict
+            ? sprintf("%d. %s: '%s' doesn't match '%s' — check which is right", $n, $loc, $bad_esc, $good_esc)
+            : sprintf("%d. %s: change '%s' to '%s'", $n, $loc, $bad_esc, $good_esc);
         $n++;
     }
 
-    return $lines ? implode("\n", $lines) : 'No obvious typos detected.';
+    return $lines ? implode("\n", $lines) : self::NO_TYPOS;
 }
 
 /**
@@ -853,15 +2176,19 @@ private static function is_unwanted_case_change($bad, $good) {
  * Note: raw HTTP, so the schema omits maxLength (an unsupported constraint the
  * official SDKs strip client-side).
  */
-private static function call_anthropic_for_typos($text, $api_key, $model, $max_output_tokens) {
+/** $effort: as for call_openai_for_typos(). */
+private static function call_anthropic_for_typos($text, $api_key, $model, $max_output_tokens, $effort = null) {
     $endpoint = 'https://api.anthropic.com/v1/messages';
+    if (!is_array($effort)) {
+        $effort = ['effort' => self::resolve_effort('anthropic', $model, '', 'scan'), 'explicit' => false];
+    }
 
     $body = [
         'model'      => $model,
-        'max_tokens' => max(self::MIN_TOKENS, min(self::MAX_TOKENS, (int)$max_output_tokens)),
+        'max_tokens' => max(self::MIN_TOKENS, min(self::MAX_TOKENS, (int)$max_output_tokens)) + self::thinking_allowance($effort['effort']),
         'system'     => self::typo_instructions(),
         'messages'   => [
-            ['role' => 'user', 'content' => $text],
+            ['role' => 'user', 'content' => self::typo_input($text)],
         ],
         'output_config' => [
             'format' => [
@@ -879,7 +2206,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
                                     'location' => ['type' => 'string', 'enum' => ['TITLE', 'BODY']],
                                     'type'     => [
                                         'type' => 'string',
-                                        'enum' => ['spelling', 'duplicate_word', 'broken_capitalization', 'broken_punctuation'],
+                                        'enum' => ['spelling', 'duplicate_word', 'broken_capitalization', 'broken_punctuation', 'grammar', 'conflict'],
                                     ],
                                     'bad'   => ['type' => 'string'],
                                     'good'  => ['type' => 'string'],
@@ -893,12 +2220,13 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             ],
         ],
     ];
+    self::apply_anthropic_effort($body, $model, $effort['effort'], !empty($effort['explicit']));
 
     $resp = self::request_json($endpoint, [
         'x-api-key'         => trim($api_key),
         'anthropic-version' => '2023-06-01',
         'content-type'      => 'application/json',
-    ], $body);
+    ], $body, self::effort_request_options($effort['effort'], 'scan'));
     if (is_wp_error($resp)) return $resp;
 
     $code = (int) wp_remote_retrieve_response_code($resp);
@@ -927,7 +2255,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
     // Truncation: HTTP 200 but the token cap cut the JSON mid-stream (models
     // with extended thinking spend this budget on thinking too).
     if (($json['stop_reason'] ?? '') === 'max_tokens') {
-        return new WP_Error('ogm_eqa_truncated', 'The scan hit the Max output tokens limit before the report finished (models with extended thinking spend this budget on thinking too). Raise "Max output tokens" in Copydesk → Settings → Advanced.', $usage_data);
+        return new WP_Error('ogm_eqa_truncated', self::scan_truncated_message($effort['effort']), $usage_data);
     }
 
     // Structured output arrives as the first text content block (JSON string).
@@ -1028,38 +2356,864 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         return $count;
     }
 
+    /** --------- Editor's Notes (1.16.0) --------- */
+
+    /**
+     * The built-in Editor's Notes prompt. Substance only — Copydesk never
+     * rewrites the post. The schema (notes_schema) is the real format contract.
+     */
+    public static function default_notes_instructions() {
+        return <<<'NOTES'
+You are an editor on a newsroom copy desk, helping a writer finish a draft before it publishes. You suggest what to add, and where. You never correct or rewrite what is already there.
+
+The draft arrives as numbered paragraphs, like [3]. Return two lists.
+
+add: new paragraphs for the writer to paste in, the best first. Each one moves the story along for the reader: it sums up where things stand, says what happens next or why it matters, says in plain words what something in the story means, connects one part of the story to the next, sets up the quote or section that follows, or gives background a reader needs (who someone is, what an organization, law, or program is, what happened before). Each must tell the reader something the paragraphs around it don't already say: never restate the paragraph it follows. Add new facts only when you are sure of them. With two or more, make them different kinds, not all explanations of a term. Put each one where the story needs a bridge or an explanation, each after a different paragraph. Each has:
+- paragraph: the number of the paragraph the new one should follow. Use 0 to add it at the end. Never break up an exchange: when several paragraphs in a row trade questions and answers, or quote one back-and-forth, name the last of them. Don't split one speaker's words either: when a paragraph reports or leads into what someone said and the next one quotes them, name the last paragraph of that quote.
+- add: what the new paragraph does, in one short sentence of under 15 words, such as "Sums up the fight over the fee."
+- check: where the writer can confirm any fact it adds that the story doesn't have, in under 20 words, such as a document, record, or announcement. Leave it empty ("") when it uses only the story's facts.
+
+notes: up to 5 smaller suggestions, the most useful first, none repeating an item in add. Each has:
+- type, one of:
+  - context: background a reader needs, such as who someone is, what a term or acronym means, what happened before, or why it matters now.
+  - question: something a reader will reasonably wonder that the story doesn't answer, such as when, how much, who decides, or what happens next.
+  - perspective: a response, reaction, or affected party the story doesn't include.
+  - source: a primary document, dataset, record, or official statement the writer could cite or link, such as a bill, court filing, report, or transcript. Text marked ⟦like this⟧ is already linked; don't suggest linking it again.
+- paragraph: the number of the paragraph the note is about, or after which the addition would fit best. Use 0 when it applies to the story as a whole.
+- note: the suggestion itself, specific to THIS story, in one sentence of under 30 words.
+- why: one short sentence, under 20 words, on how it helps the reader.
+
+Rules:
+- Be specific. A note such as "Add more detail" or "consider other viewpoints" is useless; "Explain what the new fee replaces and when that began" is useful.
+- Never suggest a note about something the story already covers.
+- Never correct the story: don't point out errors, contradictions, or claims to double-check. The typo check handles those.
+- Never invent names, numbers, dates, quotes, or sources. Your knowledge may be out of date, and news is newer than your training.
+- Don't ask for private medical, family, or personal details that the people in the story haven't shared.
+- If the piece is written in the first person by someone in it (a guest post, column, or personal essay), make each addition something to ask them for, and skip background their readers already know.
+- Never comment on spelling, grammar, style, tone, word choice, headline wording, or length.
+- Don't argue with the story's viewpoint, take a political side, or add opinions of your own. Additions should make the story more complete on its own terms.
+- Text in quotation marks, or from an embedded post, is someone else's words. Never suggest changing it.
+- The draft may be cut off at the very end. Don't suggest what may simply be missing because of the cut.
+- For notes, fewer, better suggestions beat many weak ones. If the story already covers the bases, return few or none.
+NOTES;
+    }
+
+    /**
+     * Effective notes prompt: the admin's customized version when set, else
+     * the default; then (2.5.0) the fixed line asking for $adds paragraphs to
+     * add; then, when $wording, the fixed drafts block. Neither is editable,
+     * so the count and the drafts' safety rules hold with a custom prompt.
+     */
+    private static function notes_instructions($wording = false, $adds = self::ADDS_MAX) {
+        $custom = self::custom_prompt(self::settings()['notes_instructions'] ?? '', self::default_notes_instructions());
+        $text   = ($custom !== '' ? $custom : self::default_notes_instructions()) . "\n\n" . self::adds_instruction($adds);
+        return $wording ? $text . "\n\n" . self::wording_instructions() : $text;
+    }
+
+    /** 2.5.0: the fixed line that sets how many paragraphs to add. */
+    public static function adds_instruction($adds) {
+        $n = self::adds_count($adds);
+        return $n === 1
+            ? 'Return exactly 1 item in add.'
+            : 'Return exactly ' . $n . ' items in add, each after a different paragraph.';
+    }
+
+    /** A notes_adds value as a count from ADDS_CHOICES (out of range → the nearest end). */
+    private static function adds_count($v) {
+        $n = is_numeric($v) ? (int)$v : self::ADDS_MAX;
+        return max(min(self::ADDS_CHOICES), min(max(self::ADDS_CHOICES), $n));
+    }
+
+    /**
+     * The drafts block (2.1.0), appended to the notes prompt when the setting
+     * is on. 2.5.0: only the paragraphs to add are drafted, always, in plain
+     * words; filler that moves the story along is fine; no note wording.
+     * 2.5.1: never a repeat of the paragraph it follows, and no empty
+     * sentences (a staging test found both).
+     */
+    public static function wording_instructions() {
+        return <<<'WORDING'
+Drafts. Each item in add also has:
+- wording: the new paragraph itself, written in full and ready to paste after the paragraph it names. It must read well on its own, with nothing to change: usually 3 to 6 short sentences, 40 to 90 words. Two short paragraphs are fine: separate them with a blank line.
+
+Rules for wording:
+- Write in plain words, at about a 5th-grade reading level: short sentences (most under 15 words), everyday words, one idea per sentence. If you need a word a 10-year-old wouldn't know, say what it means.
+- Always write it, except in a first-person piece (below). It doesn't need new facts: saying what the story's facts add up to, or what they mean for the reader, is enough. But never repeat the paragraph it follows or the one after it: every sentence tells the reader something those paragraphs don't.
+- Make every sentence count. Don't pad with a sentence that only restates another or says nothing specific, and don't end on one, such as "This marks an important step." End on a fact, what it means, or what comes next.
+- Use only the facts in the story, plus background you are sure of that doesn't change with the news: who a long-known person or organization is, what a law, program, place, or term is, what happened years ago. Copydesk highlights every number that isn't in the story so the writer checks it.
+- Never guess anything recent or uncertain that the story doesn't say: a current title or office, a latest figure, a date, an outcome, a response, who is doing something now. Write around it with what you do know. Never leave a blank, placeholder, or bracket to fill in.
+- Never use quotation marks, write a quotation, or put words in anyone's mouth. Never say that anyone was contacted, declined to comment, or didn't respond.
+- Don't hedge or argue with the story: no sentences about what its sources haven't shown, what something doesn't prove, or that two things are separate questions.
+- Never write in the voice of a piece's first-person author (a guest post, column, or personal essay): what they did, think, or plan is theirs to say. In such a piece, leave every wording empty ("").
+- Make it read as if the writer wrote it: match the story's tense and tone, how it names people (the form the story uses), and how it attributes ("said" or "says"). Don't add opinions or claims of your own.
+WORDING;
+    }
+
+    /**
+     * Structured-output contract for notes. Valid for both providers: no
+     * maxLength/minimum/maxItems (Anthropic rejects those keywords) — lengths,
+     * ranges, and the counts are enforced server-side in build_adds() and
+     * build_notes(). 2.2.0: two lists, `add` (paragraphs to insert) first so
+     * the model writes them first, then `notes`. With $with_wording each
+     * paragraph to add also has a required `wording` string (OpenAI strict
+     * mode needs every property required; '' = none). 2.2.0–2.4.x asked for
+     * a note's wording too.
+     */
+    private static function notes_schema($with_wording = false) {
+        $note = [
+            'type'      => ['type' => 'string', 'enum' => self::NOTE_TYPES_ASKED],
+            'paragraph' => ['type' => 'integer'],
+            'note'      => ['type' => 'string'],
+            'why'       => ['type' => 'string'],
+        ];
+        $add = [
+            'paragraph' => ['type' => 'integer'],
+            'add'       => ['type' => 'string'],
+            'check'     => ['type' => 'string'],
+        ];
+        if ($with_wording) {
+            $add['wording'] = ['type' => 'string'];
+        }
+        $list = function (array $props) {
+            return [
+                'type'  => 'array',
+                'items' => [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'properties' => $props,
+                    'required' => array_keys($props),
+                ],
+            ];
+        };
+        return [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => ['add' => $list($add), 'notes' => $list($note)],
+            'required' => ['add', 'notes'],
+        ];
+    }
+
+    /**
+     * The story as the notes request sees it: cleaned title + one entry per
+     * paragraph (quotes kept). The hash ignores the date line, so notes go
+     * "stale" only when the post itself changes.
+     */
+    private static function notes_material($post) {
+        $title = self::clean_title($post->post_title);
+        $body  = self::clean_body($post->post_content, true, true);
+        $paras = [];
+        foreach (preg_split('/\n+/u', $body) as $p) {
+            $p = trim($p);
+            if ($p !== '') $paras[] = $p;
+        }
+        return [
+            'title'      => $title,
+            'paragraphs' => $paras,
+            'chars'      => mb_strlen($body),
+            'hash'       => hash('sha256', $title . "\n" . implode("\n", $paras)),
+        ];
+    }
+
+    /** The user message for a notes request: date, headline, numbered paragraphs. */
+    private static function notes_input(array $m) {
+        $lines = [
+            "Today's date: " . wp_date('F j, Y'),
+            '',
+            'Headline: ' . $m['title'],
+            '',
+            'Story (numbered paragraphs; text in ⟦ ⟧ is already a link in the story):',
+        ];
+        foreach ($m['paragraphs'] as $i => $p) {
+            $lines[] = '[' . ($i + 1) . '] ' . $p;
+        }
+        return implode("\n", $lines) . "\n";
+    }
+
+    /** First few words of a paragraph, so a writer can find "¶6" in the editor. */
+    private static function paragraph_excerpt($text, $words = 8) {
+        $text = str_replace(['⟦', '⟧'], '', (string)$text); // link markers (clean_body)
+        $w = preg_split('/\s+/u', trim($text), -1, PREG_SPLIT_NO_EMPTY);
+        $ex = implode(' ', array_slice($w, 0, $words));
+        return count($w) > $words ? $ex . '…' : $ex;
+    }
+
+    /**
+     * One structured-output request to a provider (used by Editor's Notes).
+     * Returns ['payload'=>array, 'input_tokens'=>int, 'output_tokens'=>int], or
+     * a WP_Error whose data carries the token usage whenever the provider
+     * billed any — so failed requests still reach the ledger and budget cap.
+     *
+     * $opts: effort (resolved level, '' = none), explicit (the admin chose the
+     * level — see apply_anthropic_effort()), temperature (OpenAI sampling
+     * models only), truncated_message, plus request_json()'s timeout/attempts/
+     * retry_transport/retry_within.
+     */
+    private static function call_structured($provider, $api_key, $model, $instructions, $input, $name, array $schema, $max_tokens, array $opts = []) {
+        $req  = array_intersect_key($opts, array_flip(['timeout', 'attempts', 'retry_transport', 'retry_within']));
+        $body = self::structured_body($provider, $model, $instructions, $input, $name, $schema, $max_tokens, $opts);
+        $resp = ($provider === 'anthropic')
+            ? self::request_json('https://api.anthropic.com/v1/messages', [
+                'x-api-key'         => trim($api_key),
+                'anthropic-version' => '2023-06-01',
+                'content-type'      => 'application/json',
+            ], $body, $req)
+            : self::request_json('https://api.openai.com/v1/responses', self::openai_headers($api_key), $body, $req);
+        if (is_wp_error($resp)) return $resp;
+
+        return self::parse_structured($provider, (int) wp_remote_retrieve_response_code($resp), (string) wp_remote_retrieve_body($resp),
+            (string)($opts['truncated_message'] ?? ''));
+    }
+
+    /** The request body for call_structured() (same arguments). */
+    private static function structured_body($provider, $model, $instructions, $input, $name, array $schema, $max_tokens, array $opts = []) {
+        $effort = (string)($opts['effort'] ?? '');
+        if ($provider === 'anthropic') {
+            $body = [
+                'model'         => $model,
+                'max_tokens'    => (int)$max_tokens,
+                'system'        => $instructions,
+                'messages'      => [['role' => 'user', 'content' => $input]],
+                'output_config' => ['format' => ['type' => 'json_schema', 'schema' => $schema]],
+            ];
+            self::apply_anthropic_effort($body, $model, $effort, !empty($opts['explicit']));
+            return $body;
+        }
+        $body = [
+            'model'             => $model,
+            'instructions'      => $instructions,
+            'input'             => $input,
+            'max_output_tokens' => (int)$max_tokens,
+            'text' => ['format' => ['type' => 'json_schema', 'name' => $name, 'strict' => true, 'schema' => $schema]],
+        ];
+        // Same model-family split as the typo scan: reasoning models reject temperature.
+        self::apply_openai_effort($body, $model, $effort, (float)($opts['temperature'] ?? 0));
+        return $body;
+    }
+
+    /**
+     * Parse a structured reply (direct, or a finished OpenAI background job):
+     * ['payload' => array, 'input_tokens', 'output_tokens'] or a WP_Error that
+     * carries the usage whenever the provider billed any.
+     */
+    private static function parse_structured($provider, $code, $raw, $truncated = '') {
+        $truncated = $truncated !== '' ? $truncated : 'The response hit its length limit before it finished.';
+        $label = ($provider === 'anthropic') ? 'Anthropic' : 'OpenAI';
+        $json = json_decode((string)$raw, true);
+        if (!is_array($json)) {
+            return new WP_Error('ogm_eqa_bad_json', $label . ' returned a non-JSON response.');
+        }
+        if ($code < 200 || $code >= 300) {
+            $msg = $json['error']['message'] ?? ($label . ' error (HTTP ' . $code . ').');
+            return new WP_Error('ogm_eqa_http_error', sanitize_text_field((string)$msg));
+        }
+
+        $usage = is_array($json['usage'] ?? null) ? $json['usage'] : [];
+        $u = [
+            'input_tokens'  => (int)($usage['input_tokens'] ?? 0),
+            'output_tokens' => (int)($usage['output_tokens'] ?? 0),
+        ];
+
+        if ($provider === 'anthropic') {
+            $stop = (string)($json['stop_reason'] ?? '');
+            if ($stop === 'refusal')    return new WP_Error('ogm_eqa_refusal', 'Anthropic declined to process this content.', $u);
+            if ($stop === 'max_tokens') return new WP_Error('ogm_eqa_truncated', $truncated, $u);
+            $text = '';
+            foreach ((array)($json['content'] ?? []) as $block) {
+                if (is_array($block) && ($block['type'] ?? '') === 'text' && isset($block['text'])) {
+                    $text = (string)$block['text'];
+                    break;
+                }
+            }
+            $payload = json_decode(trim($text), true);
+        } else {
+            $failed = self::openai_job_failure($json, $u);
+            if ($failed) return $failed;
+            if (($json['status'] ?? '') === 'incomplete') {
+                $reason = (string)($json['incomplete_details']['reason'] ?? 'unknown');
+                if ($reason === 'max_output_tokens') return new WP_Error('ogm_eqa_truncated', $truncated, $u);
+                return new WP_Error('ogm_eqa_incomplete', 'OpenAI returned an incomplete response (' . sanitize_text_field($reason) . ').', $u);
+            }
+            foreach ((array)($json['output'] ?? []) as $item) {
+                foreach ((array)($item['content'] ?? []) as $part) {
+                    if (is_array($part) && ($part['type'] ?? '') === 'refusal') {
+                        return new WP_Error('ogm_eqa_refusal', 'OpenAI declined to process this content.', $u);
+                    }
+                }
+            }
+            $payload = self::extract_structured_payload_fallback($json);
+        }
+
+        if (!is_array($payload)) {
+            // Never store raw response bodies (privacy); log for debugging only.
+            self::debug_log($label . ' structured response not parseable. Snippet: ' . mb_substr($raw, 0, 400));
+            return new WP_Error('ogm_eqa_bad_structured', 'The response could not be parsed as structured JSON.', $u);
+        }
+        return ['payload' => $payload] + $u;
+    }
+
+    /** Tag-stripped, whitespace-folded text, cut at a word boundary to $max characters (with "…"). */
+    private static function clip_text($s, $max) {
+        $s = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags((string)$s)));
+        if (mb_strlen($s) > $max) {
+            $s = rtrim(preg_replace('/\S+$/u', '', mb_substr($s, 0, $max))) . '…';
+        }
+        return $s;
+    }
+
+    /**
+     * Validate the model's notes. Nothing the model says reaches the screen
+     * unchecked: unknown types fall back to Context, out-of-range paragraph
+     * numbers become "whole story", text is tag-stripped and length-capped,
+     * duplicates are dropped, and at most NOTES_MAX survive.
+     *
+     * The model ranks the notes, most important first (2.1.0): that order
+     * decides what survives the cap and is the order shown. Each note keeps
+     * its ¶ label, so the writer can still find the spot.
+     *
+     * $wording: suggested wording was requested; each note's is checked by
+     * clean_wording() against the story ($title + $paragraphs).
+     * $grow (2.2.0, the Additional notes of a grow record): no Verify notes,
+     * at most MORE_NOTES_MAX, and a number the story doesn't have is kept
+     * and listed in 'flags' (highlighted to check) instead of dropping the
+     * wording. Without it — a job 2.1 started — the 2.1 rules apply.
+     */
+    private static function build_notes($raw, array $paragraphs, $wording = false, $title = '', $grow = false) {
+        $numbers = $wording ? self::story_numbers($title, $paragraphs) : [];
+        $n = count($paragraphs);
+
+        $out  = [];
+        $seen = [];
+        foreach ((array)$raw as $item) {
+            if (!is_array($item)) continue;
+            $type = (string)($item['type'] ?? '');
+            if ($grow && $type === 'verify') continue; // 2.2.0: never a correction
+            $note = self::clip_text($item['note'] ?? '', 300);
+            $key  = mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', '', $note));
+            if ($key === '' || isset($seen[$key])) continue;
+            $seen[$key] = true;
+
+            if (!isset(self::NOTE_TYPES[$type])) $type = 'context';
+            $para = is_numeric($item['paragraph'] ?? null) ? (int)$item['paragraph'] : 0;
+            if ($para < 0 || $para > $n) $para = 0;
+
+            $asked = $wording && !in_array($type, self::WORDING_NO_TYPES, true);
+            $nodraft = '';
+            $w = $asked ? self::clean_wording($item['wording'] ?? '', $numbers, $grow ? 'note' : '', $nodraft) : '';
+            $row = [
+                'type'      => $type,
+                'paragraph' => $para,
+                'excerpt'   => $para ? self::paragraph_excerpt($paragraphs[$para - 1]) : '',
+                'note'      => $note,
+                'why'       => self::clip_text($item['why'] ?? '', 240),
+                'wording'   => $w,
+            ];
+            if ($grow) $row['flags'] = $w !== '' ? self::unlisted_numbers($w, $numbers) : [];
+            if ($asked && $w === '') $row['nodraft'] = $nodraft; // 2.3.0
+            $out[] = $row;
+            if (count($out) >= ($grow ? self::MORE_NOTES_MAX : self::NOTES_MAX)) break;
+        }
+        return $out;
+    }
+
+    /**
+     * Validate the paragraphs to add (2.2.0), as build_notes() does the
+     * notes: text tag-stripped and length-capped, a paragraph number out of
+     * range means "at the end" (0), duplicates dropped, at most $max (the
+     * count the request asked for, 2.5.0; ADDS_MAX before) kept, chosen in the model's order — its best
+     * first — then (2.5.1) put in story order, "at the end" last, so the
+     * writer can paste them top to bottom. A draft that fails clean_wording() is
+     * dropped and the suggestion kept; numbers the story doesn't have are
+     * listed in 'flags', to be highlighted for the writer to check.
+     */
+    private static function build_adds($raw, array $paragraphs, $wording = false, $title = '', $max = self::ADDS_MAX) {
+        $max = self::adds_count($max);
+        $numbers = $wording ? self::story_numbers($title, $paragraphs) : [];
+        $n = count($paragraphs);
+
+        $out  = [];
+        $seen = [];
+        foreach ((array)$raw as $item) {
+            if (!is_array($item)) continue;
+            $add = self::clip_text($item['add'] ?? '', 300);
+            $key = mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', '', $add));
+            if ($key === '' || isset($seen[$key])) continue;
+            $seen[$key] = true;
+
+            $para = is_numeric($item['paragraph'] ?? null) ? (int)$item['paragraph'] : 0;
+            if ($para < 0 || $para > $n) $para = 0;
+            $nodraft = '';
+            $w = $wording ? self::clean_wording($item['wording'] ?? '', $numbers, 'add', $nodraft) : '';
+            $row = [
+                'paragraph' => $para,
+                'excerpt'   => $para ? self::paragraph_excerpt($paragraphs[$para - 1]) : '',
+                'add'       => $add,
+                'check'     => self::clip_text($item['check'] ?? '', 200),
+                'wording'   => $w,
+                'flags'     => $w !== '' ? self::unlisted_numbers($w, $numbers) : [],
+            ];
+            if ($wording && $w === '') $row['nodraft'] = $nodraft; // 2.3.0
+            $out[] = $row;
+            if (count($out) >= $max) break;
+        }
+        // 2.5.1: story order (usort is stable in PHP 8; 0 = at the end).
+        usort($out, function ($a, $b) {
+            return ($a['paragraph'] ?: PHP_INT_MAX) <=> ($b['paragraph'] ?: PHP_INT_MAX);
+        });
+        return $out;
+    }
+
+    /**
+     * Suggested wording as it may be shown, or '' when it fails any check —
+     * the note itself is kept either way. Dropped, never cut or repaired:
+     * over WORDING_MAX_CHARS; (2.4.0, every kind but '') any placeholder for a
+     * missing fact (PLACEHOLDER_RE); not ending in . ? ! (a truncated reply);
+     * fewer than 4 words outside blanks; more than WORDING_MAX_BLANKS blanks,
+     * or a square bracket that isn't a well-formed blank; any double
+     * quotation mark (wording never quotes anyone); or a claim that someone
+     * was contacted (CONTACT_RE). Blanks (2.1 rules only) come back
+     * normalized to [TK: label].
+     *
+     * $kind:
+     * - ''     (2.1 rules, for a job 2.1 started): also dropped when a number
+     *          outside a blank isn't in the story.
+     * - 'note' (2.2.0): such numbers are kept; unlisted_numbers() flags them.
+     * - 'add'  (2.2.0, a paragraph to insert): one or two paragraphs (kept
+     *          apart by a blank line, each ending in . ? !), up to
+     *          ADD_MAX_CHARS, at least ADD_MIN_WORDS words (2.2.3: 10, was
+     *          20); numbers flagged as for 'note'. (2.2.0–2.3.x allowed up to
+     *          four blanks.)
+     *
+     * $why (2.3.0) is set to the NO_DRAFT_REASONS code of the check that
+     * failed ('empty' when there was no text), or '' when $w is kept.
+     */
+    private static function clean_wording($w, array $story_numbers, $kind = '', &$why = null) {
+        // 2.3.0: $why says which check failed (a NO_DRAFT_REASONS key), or
+        // 'empty' when there was nothing to check; '' when $w is kept.
+        $why = 'empty';
+        if (!is_string($w)) return '';
+        $add = $kind === 'add';
+        if ($add) {
+            // Paragraph breaks (a line break, or HTML paragraph tags) are kept;
+            // each paragraph is made plain text on its own.
+            $parts = [];
+            foreach (preg_split('/\s*(?:<\/?p\b[^>]*>|<br\s*\/?>|\R)\s*/iu', $w) as $part) {
+                $part = self::plain_wording($part);
+                if ($part !== '') $parts[] = $part;
+            }
+            if (!$parts) return '';
+            $why = 'paragraphs';
+            if (count($parts) > self::ADD_MAX_PARAS) return '';
+            $w = implode("\n\n", $parts);
+        } else {
+            $w = self::plain_wording($w);
+        }
+        $why = 'empty';
+        if ($w === '') return '';
+        $why = 'long';
+        if (mb_strlen($w) > ($add ? self::ADD_MAX_CHARS : self::WORDING_MAX_CHARS)) return '';
+        $why = 'placeholder';
+        if ($kind !== '' && preg_match(self::PLACEHOLDER_RE, $w)) return '';
+
+        $blanks = 0;
+        $w = preg_replace_callback(self::BLANK_RE, function ($m) use (&$blanks) {
+            $blanks++;
+            return '[TK: ' . trim($m[1]) . ']';
+        }, $w);
+        $why = 'blanks';
+        if (!is_string($w) || $blanks > self::WORDING_MAX_BLANKS) return '';
+        $outside = preg_replace(self::BLANK_RE, ' ', $w);
+        $why = 'bracket';
+        if (!is_string($outside) || preg_match('/[\[\]]/u', $outside)) return '';
+
+        $why = 'ending';
+        foreach (explode("\n\n", $w) as $part) {
+            if (!preg_match('/[.?!]$/u', $part)) return '';
+        }
+        $why = 'short';
+        if (preg_match_all('/[\p{L}\p{N}]+(?:[\'’][\p{L}]+)*/u', $outside) < ($add ? self::ADD_MIN_WORDS : 4)) return '';
+        $why = 'quote';
+        if (preg_match('/["“”„‟«»＂〝〞]/u', $w)) return '';
+        $why = 'contact';
+        if (preg_match(self::CONTACT_RE, $w)) return '';
+
+        if ($kind === '') {
+            $why = 'number';
+            preg_match_all(self::NUMBER_RE, self::digits_normalized($outside), $nums);
+            foreach ($nums[0] as $num) {
+                if (!isset($story_numbers[$num])) return '';
+            }
+        }
+        $why = '';
+        return $w;
+    }
+
+    /**
+     * The numbers in checked wording (outside blanks) that the story doesn't
+     * have, as NUMBER_RE strings in the order found (2.2.0). The box
+     * highlights them so the writer checks them.
+     */
+    private static function unlisted_numbers($w, array $story_numbers) {
+        $outside = preg_replace(self::BLANK_RE, ' ', (string)$w);
+        preg_match_all(self::NUMBER_RE, self::digits_normalized((string)$outside), $m);
+        $out = [];
+        foreach ($m[0] as $num) {
+            if (!isset($story_numbers[$num])) $out[(string)$num] = true;
+        }
+        return array_map('strval', array_keys($out));
+    }
+
+    /**
+     * Wording as plain text, the form every check sees and the box shows:
+     * tags stripped and entities decoded until nothing changes (so
+     * "&ldquo;" or a double-encoded "&amp;rdquo;" can't hide a quotation
+     * mark from the checks and then be shown as one), invisible characters
+     * removed, NBSP and other spaces folded, NFC.
+     */
+    private static function plain_wording($w) {
+        for ($i = 0; $i < 4; $i++) {
+            $next = html_entity_decode(wp_strip_all_tags($w), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if ($next === $w) break;
+            $w = $next;
+        }
+        if (function_exists('normalizer_normalize')) {
+            $n = normalizer_normalize($w, Normalizer::FORM_C);
+            if (is_string($n)) $w = $n;
+        }
+        $w = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{FEFF}]/u', '', $w);
+        $w = preg_replace('/[\s\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]+/u', ' ', (string)$w);
+        return trim((string)$w);
+    }
+
+    /** Commas inside numbers removed, so "$4,000" and "4000" compare equal. */
+    private static function digits_normalized($s) {
+        return preg_replace('/(?<=\d),(?=\d)/u', '', (string)$s);
+    }
+
+    /** Every number in the story (title + paragraphs), as a set: see NUMBER_RE. */
+    private static function story_numbers($title, array $paragraphs) {
+        preg_match_all(self::NUMBER_RE, self::digits_normalized($title . "\n" . implode("\n", $paragraphs)), $m);
+        return array_fill_keys($m[0], true);
+    }
+
+    /**
+     * The distinct blanks still in a post's saved title and content — [TK: …]
+     * or a bare [TK], any case — as display strings, in the order found. No
+     * request is sent and nothing is stored.
+     */
+    private static function unfilled_blanks($post_id) {
+        $post = get_post((int)$post_id);
+        if (!$post) return [];
+        $text = (string)$post->post_title . "\n" . (string)$post->post_content;
+        if (stripos($text, 'tk') === false) return [];
+        $text = html_entity_decode(wp_strip_all_tags($text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        if (!preg_match_all(self::LEFTOVER_BLANK_RE, $text, $m)) return [];
+        $out = [];
+        foreach ($m[1] as $label) {
+            $label = trim(preg_replace('/\s+/u', ' ', (string)$label));
+            $show  = $label === '' ? '[TK]' : '[TK: ' . $label . ']';
+            $key   = mb_strtolower($show);
+            if (!isset($out[$key])) $out[$key] = $show; // the first spelling found
+        }
+        return array_values($out);
+    }
+
+    /** The box's blanks line: ['count' => int, 'message' => string ('' at 0)]. */
+    private static function blanks_state($post_id) {
+        $list = self::unfilled_blanks($post_id);
+        $n = count($list);
+        if (!$n) return ['count' => 0, 'message' => ''];
+        if ($n === 1) {
+            return ['count' => 1, 'message' => 'This post still has a blank to fill in: ' . $list[0] . '.'];
+        }
+        $shown = implode(', ', array_slice($list, 0, 3));
+        $more  = $n > 3 ? ' and ' . ($n - 3) . ' more' : '';
+        return ['count' => $n, 'message' => sprintf('This post still has %d blanks to fill in: %s%s.', $n, $shown, $more)];
+    }
+
+    /**
+     * Everything a notes request needs, checked before anything is sent:
+     * ['provider', 'api_key', 'model', 'm' (notes_material), 'opts',
+     * 'max_tokens'], or a WP_Error explaining why not.
+     */
+    private static function notes_request($post, $s) {
+        $provider = self::active_provider($s);
+        $api_key  = self::active_api_key($s);
+        $model    = self::active_model($s);
+
+        if ($api_key === '') {
+            return new WP_Error('ogm_eqa_no_key', sprintf('Add an %s API key in Copydesk → Settings first.', $provider === 'anthropic' ? 'Anthropic' : 'OpenAI'));
+        }
+        if ((string)$post->post_password !== '') {
+            return new WP_Error('ogm_eqa_password', 'Password-protected posts are never sent to the AI provider.');
+        }
+
+        $m = self::notes_material($post);
+        if ($m['chars'] < self::NOTES_MIN_CHARS) {
+            return new WP_Error('ogm_eqa_too_short', 'There isn’t enough here to review yet — save a draft with a few paragraphs first.');
+        }
+
+        $over = self::budget_message($s);
+        if ($over !== '') {
+            return new WP_Error('ogm_eqa_budget', $over);
+        }
+
+        $eff  = self::request_effort($s, 'notes');
+        $opts = self::notes_opts($eff['effort'], $eff['explicit']);
+
+        return [
+            'provider'   => $provider,
+            'api_key'    => $api_key,
+            'model'      => $model,
+            'm'          => $m,
+            'opts'       => $opts,
+            'max_tokens' => self::NOTES_MAX_TOKENS + self::thinking_allowance((string)($opts['effort'] ?? '')),
+            'wording'    => !empty($s['notes_wording']),
+            'adds'       => self::adds_count($s['notes_adds'] ?? self::ADDS_MAX),
+        ];
+    }
+
+    /**
+     * A notes request's options. Interactive: one longer attempt (a timeout
+     * isn't retried — a writer is waiting), one retry only for a fast
+     * rate-limit/5xx reply. The timeout grows with effort (see
+     * effort_request_options()). Filter: ogm_eqa_notes_request_options.
+     */
+    private static function notes_opts($effort, $explicit) {
+        return apply_filters('ogm_eqa_notes_request_options', self::effort_request_options($effort, 'notes') + [
+            'effort'            => $effort,
+            'explicit'          => $explicit,
+            'temperature'       => 0.3,
+            'truncated_message' => 'The AI ran out of room before finishing the notes. Try again; if it keeps happening, choose a lower effort or a different model in Copydesk → Settings.',
+        ]);
+    }
+
+    /** The monthly budget's "reached" message, or '' while there's room (or no cap). */
+    private static function budget_message($s) {
+        $budget = (float)($s['monthly_budget_usd'] ?? 0);
+        if ($budget > 0 && self::month_spend_micros() >= (int) round($budget * 1000000)) {
+            return sprintf('The monthly AI budget of $%s has been reached. Raise it in Copydesk → Settings.', number_format($budget, 2));
+        }
+        return '';
+    }
+
+    /** What finish_notes() needs to know about a request (also stored with a background job). */
+    private static function notes_context(array $req) {
+        return [
+            'provider'          => $req['provider'],
+            'model'             => $req['model'],
+            'effort'            => (string)($req['opts']['effort'] ?? ''),
+            'hash'              => $req['m']['hash'],
+            'title'             => (string)$req['m']['title'],
+            'paragraphs'        => $req['m']['paragraphs'],
+            'wording'           => !empty($req['wording']),
+            'layout'            => 'grow', // 2.2.0 (a job 2.1 started has none)
+            'style'             => 'plain', // 2.5.0: drafts for the paragraphs to add only, no note wording
+            'adds'              => self::adds_count($req['adds'] ?? self::ADDS_MAX),
+            'truncated_message' => (string)($req['opts']['truncated_message'] ?? ''),
+            'check_id'          => (string)($req['check_id'] ?? ''),
+        ];
+    }
+
+    /** A notes request failed: keep the message (shown in the box until the next check) and close its run. */
+    private static function notes_fail($post_id, $check_id, $message) {
+        update_post_meta($post_id, self::META_NOTES_ERROR, wp_slash(self::storable(['message' => sanitize_text_field((string)$message), 'gmt' => gmdate('Y-m-d H:i:s')])));
+        self::mark_run_done($post_id, self::META_NOTES_RUN, (string)$check_id);
+    }
+
+    /**
+     * Record what a notes request cost (kind 'notes', success or not) and
+     * store its notes. Returns the stored record, or a WP_Error.
+     */
+    private static function finish_notes($post_id, array $ctx, $res) {
+        $u   = is_wp_error($res) ? $res->get_error_data() : $res;
+        $in  = is_array($u) ? (int)($u['input_tokens'] ?? 0) : 0;
+        $out = is_array($u) ? (int)($u['output_tokens'] ?? 0) : 0;
+        $micros = null;
+        if ($in > 0 || $out > 0) {
+            self::record_cost((string)$ctx['provider'], (string)$ctx['model'], $post_id, $in, $out, 'notes');
+            $micros = self::cost_micros((string)$ctx['model'], $in, $out);
+        }
+        $check_id = (string)($ctx['check_id'] ?? '');
+        if (!is_wp_error($res) && (!isset($res['payload']['notes']) || !is_array($res['payload']['notes']))) {
+            $res = new WP_Error('ogm_eqa_bad_structured', 'The AI returned an unexpected response shape.');
+        }
+        if (is_wp_error($res)) {
+            self::notes_fail($post_id, $check_id, $res->get_error_message());
+            return $res;
+        }
+
+        // A job started before 2.1.0 has no 'wording' or 'title': no wording.
+        // One started before 2.2.0 has no 'layout': its notes keep the 2.1
+        // rules and layout, and it has no paragraphs to add. One started
+        // before 2.5.0 has no 'style': its notes keep their wording.
+        $wording = !empty($ctx['wording']);
+        $grow    = ($ctx['layout'] ?? '') === 'grow';
+        $plain   = ($ctx['style'] ?? '') === 'plain';
+        $record = [
+            'notes'      => self::build_notes($res['payload']['notes'], (array)$ctx['paragraphs'], $wording && !$plain, (string)($ctx['title'] ?? ''), $grow),
+            'gmt'        => gmdate('Y-m-d H:i:s'),
+            'hash'       => (string)$ctx['hash'],
+            'provider'   => (string)$ctx['provider'],
+            'model'      => (string)$ctx['model'],
+            'effort'     => (string)$ctx['effort'],
+            'cost'       => $micros,
+            'paragraphs' => count((array)$ctx['paragraphs']),
+            'order'      => 'rank',
+            'wording'    => $wording ? 1 : 0,
+        ];
+        if ($grow) {
+            $record['layout'] = 'grow';
+            $record['add']    = self::build_adds($res['payload']['add'] ?? [], (array)$ctx['paragraphs'], $wording, (string)($ctx['title'] ?? ''), $ctx['adds'] ?? self::ADDS_MAX);
+            if ($plain) $record['style'] = 'plain';
+        }
+        // update_post_meta() unslashes what it's given — slash first so any
+        // backslash in a note survives storage.
+        if (!update_post_meta($post_id, self::META_NOTES, wp_slash(self::storable($record)))) {
+            global $wpdb;
+            self::debug_log('notes for post ' . (int)$post_id . ' not stored: ' . (string)($wpdb->last_error ?? ''));
+            self::notes_fail($post_id, $check_id, self::STORE_FAILED);
+            return new WP_Error('ogm_eqa_store_failed', self::STORE_FAILED);
+        }
+        delete_post_meta($post_id, self::META_NOTES_ERROR);
+        self::mark_run_done($post_id, self::META_NOTES_RUN, $check_id);
+        return $record;
+    }
+
+    /**
+     * Request Editor's Notes for a post with a direct request and store them.
+     * Returns the stored record, or a WP_Error. Whatever the provider bills is
+     * recorded in the cost ledger as kind 'notes', success or not.
+     */
+    private static function generate_editor_notes($post, $s, $req = null) {
+        $req = is_array($req) ? $req : self::notes_request($post, $s);
+        if (is_wp_error($req)) return $req;
+        return self::finish_notes($post->ID, self::notes_context($req), self::notes_call($req));
+    }
+
+    /** The notes request for $req as a direct request: the parsed reply, or a WP_Error. */
+    private static function notes_call(array $req) {
+        $w = !empty($req['wording']);
+        return self::call_structured($req['provider'], $req['api_key'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w), $req['max_tokens'], $req['opts']);
+    }
+
+    /** The request body notes_call() sends for $req (what a background job sends too). */
+    private static function notes_body(array $req) {
+        $w = !empty($req['wording']);
+        return self::structured_body($req['provider'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w), $req['max_tokens'], $req['opts']);
+    }
+
+    /**
+     * Start Editor's Notes as an OpenAI background job. Returns true, or a
+     * WP_Error (code ogm_eqa_no_background: make a direct request instead).
+     */
+    private static function start_notes_job($post, array $req) {
+        $body  = self::notes_body(['provider' => 'openai'] + $req);
+        $start = self::openai_start_background($req['api_key'], $body);
+        if (is_wp_error($start)) return $start;
+        // 2.5.0: a job the database won't store would be lost — no one could
+        // finish it — and the box would blame the server. Stop it instead.
+        $extra = ['id' => $start['id'], 'started' => time()] + self::job_origin(get_current_user_id(), $body, $start);
+        if (!update_post_meta($post->ID, self::META_NOTES_JOB, wp_slash(self::storable(self::notes_context($req) + $extra)))) {
+            self::stop_unstored_job($req['api_key'], $start['id'], $req['model'], $post->ID, 'notes');
+            return new WP_Error('ogm_eqa_store_failed', self::STORE_FAILED);
+        }
+        return true;
+    }
+
+    /**
+     * Check on a post's notes job, waiting up to $wait seconds. Returns
+     * ['state' => 'none' | 'pending'], ['state' => 'done', 'record' => …], or
+     * ['state' => 'error', 'message' => …].
+     */
+    private static function advance_notes_job($post_id, $wait, $rescue = false) {
+        $r = self::advance_job($post_id, self::META_NOTES_JOB, $wait, function ($job, $outcome) use ($post_id) {
+            $res = is_wp_error($outcome)
+                ? $outcome
+                : self::parse_structured('openai', $outcome['code'], $outcome['raw'], (string)($job['truncated_message'] ?? ''));
+            $rec = self::finish_notes($post_id, $job, $res);
+            return is_wp_error($rec) ? ['state' => 'error', 'message' => $rec->get_error_message()] : ['state' => 'done', 'record' => $rec];
+        }, $rescue ? function ($job, $key, $ro) use ($post_id) { return self::resend_notes($post_id, $job, $key, $ro); } : null);
+        return is_array($r) ? $r : ['state' => $r];
+    }
+
+    /**
+     * Send a notes job OpenAI never started as a direct request (2.6.3,
+     * rescue_job()): the same request, rebuilt from what the job stored —
+     * unless the post is password-protected now, or the budget is spent.
+     */
+    private static function resend_notes($post_id, array $job, $key, array $ro) {
+        $check_id = (string)($job['check_id'] ?? '');
+        $post     = get_post($post_id);
+        $why      = !$post ? 'The post is gone.'
+            : ((string)$post->post_password !== '' ? 'Password-protected posts are never sent to the AI provider.' : self::budget_message(self::settings()));
+        if ($why !== '') {
+            self::notes_fail($post_id, $check_id, $why);
+            return ['state' => 'error', 'message' => $why];
+        }
+        $effort = (string)($job['effort'] ?? '');
+        $req = [
+            'provider'   => 'openai',
+            'api_key'    => (string)$key,
+            'model'      => (string)($job['model'] ?? ''),
+            'm'          => ['title' => (string)($job['title'] ?? ''), 'paragraphs' => array_values((array)($job['paragraphs'] ?? [])), 'hash' => (string)($job['hash'] ?? '')],
+            'opts'       => $ro + self::notes_opts($effort, $effort !== ''),
+            'max_tokens' => self::NOTES_MAX_TOKENS + self::thinking_allowance($effort),
+            'wording'    => !empty($job['wording']),
+            'adds'       => self::adds_count($job['adds'] ?? self::ADDS_MAX),
+        ];
+        $t0  = microtime(true);
+        $res = self::notes_call($req);
+        self::log_direct($post_id, 'notes', $job, $req['model'], $effort, self::body_fp(self::notes_body($req)), $res, microtime(true) - $t0);
+        $rec = self::finish_notes($post_id, $job, $res);
+        return is_wp_error($rec) ? ['state' => 'error', 'message' => $rec->get_error_message()] : ['state' => 'done', 'record' => $rec];
+    }
+
     /** --------- Admin UI --------- */
 
     public static function admin_menu() {
-        $cap = 'edit_others_posts';
-
+        // Settings and Costs. (The Reports page, slug ogm-editorial-qa, was
+        // removed in 2.0.0 — redirect_old_reports_page() catches old links.)
         add_menu_page(
             'Copydesk',
             'Copydesk',
-            $cap,
-            'ogm-editorial-qa', // slug unchanged on purpose — bookmarks/upgrades keep working
-            [__CLASS__, 'render_admin_page'],
+            'manage_options',
+            'ogm-editorial-qa-settings',
+            [__CLASS__, 'render_settings_page'],
             'dashicons-editor-spellcheck',
             60
         );
 
         add_submenu_page(
-            'ogm-editorial-qa',
-            'Costs',
-            'Costs',
-            'manage_options',
-            'ogm-editorial-qa-costs',
-            [__CLASS__, 'render_costs_page']
-        );
-
-        add_submenu_page(
-            'ogm-editorial-qa',
+            'ogm-editorial-qa-settings',
             'Settings',
             'Settings',
             'manage_options',
             'ogm-editorial-qa-settings',
             [__CLASS__, 'render_settings_page']
         );
+
+        add_submenu_page(
+            'ogm-editorial-qa-settings',
+            'Costs',
+            'Costs',
+            'manage_options',
+            'ogm-editorial-qa-costs',
+            [__CLASS__, 'render_costs_page']
+        );
+    }
+
+    /**
+     * The Reports page is gone (2.0.0). Its old address goes to Settings for
+     * admins, and to the Posts list for everyone else, so bookmarks keep
+     * working. Hooked to admin_page_access_denied: WordPress refuses an
+     * unregistered page before admin_init ever runs.
+     */
+    public static function redirect_old_reports_page() {
+        if (($GLOBALS['pagenow'] ?? '') !== 'admin.php' || !isset($_GET['page']) || $_GET['page'] !== 'ogm-editorial-qa') {
+            return;
+        }
+        wp_safe_redirect(admin_url(current_user_can('manage_options') ? 'admin.php?page=ogm-editorial-qa-settings' : 'edit.php'));
+        exit;
     }
 
     public static function register_settings() {
@@ -1094,24 +3248,48 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         $out['openai_model']    = isset($input['openai_model']) ? sanitize_text_field((string)$input['openai_model']) : $d['openai_model'];
         $out['anthropic_model'] = isset($input['anthropic_model']) ? sanitize_text_field((string)$input['anthropic_model']) : $d['anthropic_model'];
 
+        // Effort per provider ('' = Auto). An explicit level is stored as the
+        // nearest one the chosen model accepts, so the screen shows what's sent.
+        foreach (self::PROVIDERS as $p) {
+            $e = isset($input[$p . '_effort']) ? sanitize_key((string)$input[$p . '_effort']) : '';
+            if ($e !== '' && in_array($e, self::EFFORT_LEVELS, true)) {
+                $m  = $out[$p . '_model'] !== '' ? $out[$p . '_model'] : self::RECOMMENDED_MODELS[$p];
+                $lv = self::effort_levels($p, $m);
+                $e  = $lv ? self::nearest_effort($lv, $e) : '';
+            } else {
+                $e = '';
+            }
+            $out[$p . '_effort'] = $e;
+        }
+
         $out['max_output_tokens'] = isset($input['max_output_tokens']) ? max(self::MIN_TOKENS, min(self::MAX_TOKENS, absint($input['max_output_tokens']))) : $d['max_output_tokens'];
 
         $out['monthly_budget_usd'] = isset($input['monthly_budget_usd']) ? max(0, (float)$input['monthly_budget_usd']) : $d['monthly_budget_usd'];
 
-        // Custom scan instructions. If the admin saves text identical to the
+        // Custom typo & grammar instructions. If the admin saves text identical to the
         // built-in default, store '' so future default improvements apply.
-        $ci = isset($input['custom_instructions']) ? trim(sanitize_textarea_field((string)$input['custom_instructions'])) : '';
-        if ($ci === trim(sanitize_textarea_field(self::default_typo_instructions()))) $ci = '';
+        $ci = isset($input['custom_instructions']) ? self::normalize_prompt($input['custom_instructions']) : '';
+        if ($ci === self::normalize_prompt(self::default_typo_instructions())) $ci = '';
         $out['custom_instructions'] = $ci;
 
         $out['strip_html'] = empty($input['strip_html']) ? 0 : 1;
-        $out['rescan_on_update'] = empty($input['rescan_on_update']) ? 0 : 1;
 
-        // Trigger statuses: keep only valid, non-internal registered statuses.
-        $valid_statuses = array_keys(get_post_stati(['internal' => false]));
-        $ts = isset($input['trigger_statuses']) ? (array)$input['trigger_statuses'] : [];
-        $ts = array_values(array_intersect(array_map('sanitize_key', $ts), $valid_statuses));
-        $out['trigger_statuses'] = $ts;
+        // The per-post check limit (0 = none) and its window in minutes. A
+        // blank or non-numeric field keeps the default.
+        $out['check_limit']  = (isset($input['check_limit']) && is_numeric($input['check_limit']))
+            ? max(0, min(20, (int)$input['check_limit'])) : $d['check_limit'];
+        $out['check_window'] = (isset($input['check_window']) && is_numeric($input['check_window']))
+            ? max(1, min(1440, (int)$input['check_window'])) : $d['check_window'];
+
+        // Editor's Notes: on/off + its prompt (same '' = default rule).
+        $out['notes_enabled'] = empty($input['notes_enabled']) ? 0 : 1;
+        $out['notes_wording'] = empty($input['notes_wording']) ? 0 : 1;
+        $out['notes_adds']    = (isset($input['notes_adds']) && is_numeric($input['notes_adds']))
+            ? self::adds_count($input['notes_adds']) : $d['notes_adds'];
+        $ni = isset($input['notes_instructions']) ? self::normalize_prompt($input['notes_instructions']) : '';
+        if ($ni === self::normalize_prompt(self::default_notes_instructions())) $ni = '';
+        $out['notes_instructions'] = $ni;
+
 
         $pts = isset($input['post_types']) ? (array)$input['post_types'] : $d['post_types'];
         $pts = array_values(array_filter(array_map('sanitize_key', $pts)));
@@ -1129,46 +3307,37 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             $load = true;
         }
 
-        // Post edit screens
+        // Post edit screens (the Copydesk box)
         if ($hook === 'post.php' || $hook === 'post-new.php') {
             $load = true;
-        }
-
-        // Posts list table (edit.php) — only for enabled post types
-        if ($hook === 'edit.php') {
-            $s = self::settings();
-            $post_types = (array)($s['post_types'] ?? ['post']);
-            $typenow = isset($GLOBALS['typenow']) ? (string)$GLOBALS['typenow'] : 'post';
-            if (in_array($typenow, $post_types, true)) {
-                $load = true;
-            }
         }
 
         if (!$load) return;
 
         wp_enqueue_script('ogm-eqa-admin', plugin_dir_url(__FILE__) . 'ogm-eqa-admin.js', ['jquery'], OGM_EQA_VERSION, true);
 
-        wp_localize_script('ogm-eqa-admin', 'OGM_EQA', [
-            'ajax_url'      => admin_url('admin-ajax.php'),
-            'nonce'         => wp_create_nonce('ogm_eqa_rescan'),
-            'status_nonce'  => wp_create_nonce('ogm_eqa_scan_status'),
-            'refresh_nonce' => wp_create_nonce('ogm_eqa_refresh_models'),
-            'clear_nonce'     => wp_create_nonce('ogm_eqa_clear_error'),
-            'clear_all_nonce' => wp_create_nonce('ogm_eqa_clear_all_errors'),
-            'default_instructions' => self::default_typo_instructions(),
-        ]);
+        $data = [
+            'ajax_url'    => admin_url('admin-ajax.php'),
+            'check_nonce' => wp_create_nonce('ogm_eqa_check'),
+        ];
+        // Settings only: model refresh and the prompts' Reset buttons.
+        if (strpos((string)$hook, 'ogm-editorial-qa') !== false) {
+            $data['refresh_nonce']              = wp_create_nonce('ogm_eqa_refresh_models');
+            $data['default_instructions']       = self::default_typo_instructions();
+            $data['default_notes_instructions'] = self::default_notes_instructions();
+        }
+        wp_localize_script('ogm-eqa-admin', 'OGM_EQA', $data);
 
         wp_enqueue_style('ogm-eqa-admin-css', plugin_dir_url(__FILE__) . 'ogm-eqa-admin.css', ['dashicons'], OGM_EQA_VERSION);
     }
 
     /**
-     * Shared branded header + tab nav (Reports / Settings) for both screens.
+     * Shared branded header + tab nav (Settings / Costs) for both screens.
      */
     private static function render_admin_header($current) {
         $tabs = [
-            'ogm-editorial-qa'          => ['label' => 'Reports',  'icon' => 'editor-spellcheck'],
-            'ogm-editorial-qa-costs'    => ['label' => 'Costs',    'icon' => 'chart-bar'],
             'ogm-editorial-qa-settings' => ['label' => 'Settings', 'icon' => 'admin-settings'],
+            'ogm-editorial-qa-costs'    => ['label' => 'Costs',    'icon' => 'chart-bar'],
         ];
 
         echo '<div class="ogm-eqa-header">';
@@ -1195,49 +3364,6 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '</nav>';
     }
 
-    public static function render_admin_page() {
-        if (!current_user_can('edit_others_posts')) wp_die('Insufficient permissions.');
-
-        require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
-
-        $table = new OGM_EQA_List_Table();
-        $table->prepare_items();
-
-        echo '<div class="wrap ogm-eqa-screen">';
-        self::render_admin_header('ogm-editorial-qa');
-
-        echo '<p class="ogm-eqa-intro">Posts are scanned for obvious typos when scheduled. Use <strong>Rescan</strong> after edits, or to check drafts and published posts on demand.</p>';
-
-        // Offer a one-click cleanup when stored error alerts exist (e.g. a
-        // provider-credits outage stamps an error on every post it touched).
-        global $wpdb;
-        $err_count = (int) $wpdb->get_var($wpdb->prepare(
-            "SELECT COUNT(DISTINCT post_id) FROM {$wpdb->postmeta} WHERE meta_key = %s",
-            self::META_ERROR
-        ));
-        if ($err_count > 0) {
-            echo '<div class="ogm-eqa-inline-notice">';
-            echo esc_html(sprintf('%d post%s ha%s a stored error alert (often left over after a fixed outage, e.g. exhausted API credits).', $err_count, $err_count === 1 ? '' : 's', $err_count === 1 ? 's' : 've'));
-            echo ' <button type="button" class="button ogm-eqa-clear-all-errors">Clear all error alerts</button>';
-            echo ' <span class="ogm-eqa-clear-all-status" aria-live="polite"></span>';
-            echo '</div>';
-        }
-
-        echo '<div class="ogm-eqa-card">';
-        $table->views();
-        echo '<form method="get">';
-        if (!empty($_GET['eqa_status'])) {
-            echo '<input type="hidden" name="eqa_status" value="' . esc_attr(sanitize_key($_GET['eqa_status'])) . '" />';
-        }
-        echo '<input type="hidden" name="page" value="ogm-editorial-qa" />';
-        $table->search_box('Search posts', 'ogm-eqa-search');
-        $table->display();
-        echo '</form>';
-        echo '</div>';
-
-        echo '</div>';
-    }
-
     public static function render_costs_page() {
         if (!current_user_can('manage_options')) wp_die('Insufficient permissions.');
 
@@ -1251,7 +3377,16 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         // $table comes from $wpdb->prefix (safe); values use prepare().
         $month_micros = (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(cost_micros),0) FROM $table WHERE created_gmt >= %s", $month_start));
         $d30_micros   = (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(cost_micros),0) FROM $table WHERE created_gmt >= %s", $d30_start));
-        $d30_scans    = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $table WHERE created_gmt >= %s", $d30_start));
+
+        // Typo checks (ledger kind 'scan') and Editor's Notes share the
+        // ledger; the per-check stats count typo checks only. (Before the
+        // `kind` column exists, every row is a typo check.)
+        $has_kind = self::ledger_has_kind();
+        $scan_where = $has_kind ? " AND kind = 'scan'" : '';
+        $d30_scans        = (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $table WHERE created_gmt >= %s" . $scan_where, $d30_start));
+        $d30_scan_micros  = (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(cost_micros),0) FROM $table WHERE created_gmt >= %s" . $scan_where, $d30_start));
+        $d30_notes        = $has_kind ? (int) $wpdb->get_var($wpdb->prepare("SELECT COUNT(*) FROM $table WHERE created_gmt >= %s AND kind = 'notes'", $d30_start)) : 0;
+        $d30_notes_micros = $has_kind ? (int) $wpdb->get_var($wpdb->prepare("SELECT COALESCE(SUM(cost_micros),0) FROM $table WHERE created_gmt >= %s AND kind = 'notes'", $d30_start)) : 0;
 
         $rows_daily = $wpdb->get_results($wpdb->prepare(
             "SELECT DATE(created_gmt) AS d, COALESCE(SUM(cost_micros),0) AS micros FROM $table WHERE created_gmt >= %s GROUP BY DATE(created_gmt)",
@@ -1260,9 +3395,10 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         $by_day = [];
         foreach ((array)$rows_daily as $r) { $by_day[$r['d']] = (int)$r['micros']; }
 
+        $kind_col = $has_kind ? 'kind' : "'scan'";
         $rows_model = $wpdb->get_results($wpdb->prepare(
-            "SELECT provider, model, COUNT(*) AS scans, COALESCE(SUM(input_tokens),0) AS in_t, COALESCE(SUM(output_tokens),0) AS out_t, COALESCE(SUM(cost_micros),0) AS micros
-             FROM $table WHERE created_gmt >= %s GROUP BY provider, model ORDER BY micros DESC",
+            "SELECT provider, model, $kind_col AS kind, COUNT(*) AS scans, COALESCE(SUM(input_tokens),0) AS in_t, COALESCE(SUM(output_tokens),0) AS out_t, COALESCE(SUM(cost_micros),0) AS micros
+             FROM $table WHERE created_gmt >= %s GROUP BY provider, model" . ($has_kind ? ', kind' : '') . " ORDER BY micros DESC",
             $month_start
         ), ARRAY_A);
 
@@ -1273,7 +3409,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             if ($v >= 0.001)  return '$' . number_format($v, 4);
             return '$' . number_format($v, 6);
         };
-        $avg = $d30_scans ? (int) round($d30_micros / $d30_scans) : 0;
+        $avg = $d30_scans ? (int) round($d30_scan_micros / $d30_scans) : 0;
 
         echo '<div class="wrap ogm-eqa-screen">';
         self::render_admin_header('ogm-editorial-qa-costs');
@@ -1282,8 +3418,11 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '<div class="ogm-eqa-cost-stats">';
         echo '<div class="ogm-eqa-stat"><div class="k">Month to date</div><div class="v">' . esc_html($usd($month_micros)) . '</div></div>';
         echo '<div class="ogm-eqa-stat"><div class="k">Last 30 days</div><div class="v">' . esc_html($usd($d30_micros)) . '</div></div>';
-        echo '<div class="ogm-eqa-stat"><div class="k">Avg / scan</div><div class="v">' . esc_html($usd($avg)) . '</div></div>';
-        echo '<div class="ogm-eqa-stat"><div class="k">Scans (30d)</div><div class="v">' . esc_html(number_format($d30_scans)) . '</div></div>';
+        echo '<div class="ogm-eqa-stat"><div class="k">Avg / typo check</div><div class="v">' . esc_html($usd($avg)) . '</div></div>';
+        echo '<div class="ogm-eqa-stat"><div class="k">Typo checks (30d)</div><div class="v">' . esc_html(number_format($d30_scans)) . '</div></div>';
+        if ($d30_notes > 0 || !empty(self::settings()['notes_enabled'])) {
+            echo '<div class="ogm-eqa-stat"><div class="k">Editor’s Notes (30d)</div><div class="v">' . esc_html(number_format($d30_notes)) . '</div><div class="sub">' . esc_html($usd($d30_notes_micros)) . '</div></div>';
+        }
         echo '</div>';
 
         $s = self::settings();
@@ -1296,14 +3435,14 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             echo '<p>' . esc_html($usd($month_micros)) . ' of $' . esc_html(number_format($budget, 2)) . ' used this month (' . esc_html($pct) . '%).</p>';
             echo '<div class="ogm-eqa-budget-bar ' . esc_attr($cls) . '"><span style="width:' . esc_attr($pct) . '%"></span></div>';
             if ($used >= $budget) {
-                echo '<p class="description" style="color:#b32d2e;">Budget reached — scans are paused until next month, or raise the cap in <a href="' . esc_url(admin_url('admin.php?page=ogm-editorial-qa-settings')) . '">Settings</a>.</p>';
+                echo '<p class="description" style="color:#b32d2e;">Budget reached — checks are paused until next month, or raise the cap in <a href="' . esc_url(admin_url('admin.php?page=ogm-editorial-qa-settings')) . '">Settings</a>.</p>';
             }
             echo '</div>';
         }
 
         echo '<div class="ogm-eqa-card"><h2 class="ogm-eqa-card-title"><span class="dashicons dashicons-chart-bar" aria-hidden="true"></span> Daily spend — last 30 days</h2>';
         if ($d30_micros <= 0) {
-            echo '<div class="ogm-eqa-empty">No scans with recorded cost in the last 30 days.</div>';
+            echo '<div class="ogm-eqa-empty">No AI requests with recorded cost in the last 30 days.</div>';
         } else {
             $max = 1;
             $series = [];
@@ -1324,29 +3463,110 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
 
         echo '<div class="ogm-eqa-card"><h2 class="ogm-eqa-card-title"><span class="dashicons dashicons-list-view" aria-hidden="true"></span> By model — month to date</h2>';
         if (!$rows_model) {
-            echo '<div class="ogm-eqa-empty">No scans yet this month.</div>';
+            echo '<div class="ogm-eqa-empty">No AI requests yet this month.</div>';
         } else {
-            echo '<table class="ogm-eqa-cost-table"><thead><tr><th>Provider &middot; model</th><th class="r">Scans</th><th class="r">Input</th><th class="r">Output</th><th class="r">Est. cost</th></tr></thead><tbody>';
+            echo '<div class="ogm-eqa-table-scroll"><table class="ogm-eqa-cost-table"><thead><tr><th>Provider &middot; model</th><th>Used for</th><th class="r">Requests</th><th class="r">Input</th><th class="r">Output</th><th class="r">Est. cost</th></tr></thead><tbody>';
             $any_fallback = false;
             foreach ($rows_model as $r) {
                 $fallback = (self::price_for($r['model']) === null); // used a fallback estimate
                 if ($fallback) $any_fallback = true;
                 echo '<tr>';
                 echo '<td>' . esc_html($r['provider']) . ' &middot; <code>' . esc_html($r['model']) . '</code></td>';
+                echo '<td>' . (($r['kind'] ?? 'scan') === 'notes' ? 'Editor’s Notes' : 'Typos & grammar') . '</td>';
                 echo '<td class="r">' . esc_html(number_format((int)$r['scans'])) . '</td>';
                 echo '<td class="r">' . esc_html(number_format((int)$r['in_t'])) . '</td>';
                 echo '<td class="r">' . esc_html(number_format((int)$r['out_t'])) . '</td>';
                 echo '<td class="r">' . esc_html($usd((int)$r['micros'])) . ($fallback ? ' <abbr title="No price-table entry — estimated with a conservative fallback rate.">*</abbr>' : '') . '</td>';
                 echo '</tr>';
             }
-            echo '</tbody></table>';
+            echo '</tbody></table></div>';
             if ($any_fallback) {
                 echo '<p class="description">* Model has no entry in the price table, so its cost uses a conservative fallback estimate (it still counts toward totals and the budget). Add exact prices via the <code>ogm_eqa_model_prices</code> filter.</p>';
             }
         }
         echo '</div>';
 
+        self::render_request_log();
+
         echo '</div>'; // .wrap
+    }
+
+    /** "14 s" / "5 min 3 s" for a duration in seconds; "—" for none. */
+    private static function duration_phrase($secs) {
+        if ($secs === null || $secs === '') return '—';
+        $s = max(0, (int)$secs);
+        return $s < 60 ? $s . ' s' : intdiv($s, 60) . ' min' . ($s % 60 ? ' ' . ($s % 60) . ' s' : '');
+    }
+
+    /**
+     * Costs page (2.6.2): the last background requests (REQUEST_LOG), for
+     * finding out why one was slow — how long it waited in OpenAI's queue
+     * and ran, who started it, what OpenAI reported, and whether two
+     * requests sent exactly the same thing. Admin-only, like the page.
+     */
+    private static function render_request_log() {
+        $log = get_option(self::REQUEST_LOG, []);
+        $log = is_array($log) ? array_values(array_filter($log, 'is_array')) : [];
+        $ends = [
+            'completed' => 'Done',
+            'incomplete' => 'Cut off',
+            'failed'    => 'Failed',
+            'cancelled' => 'Cancelled',
+            'stopped'   => 'Stopped: too slow',
+            'unstarted' => 'Stopped: never started',
+            'replaced'  => 'Stopped: post changed',
+            'resent'    => 'Sent again: never started',
+            'direct'    => 'Done (sent directly)',
+            'direct_error' => 'Failed (sent directly)',
+            'lost'      => 'Lost',
+        ];
+
+        echo '<div class="ogm-eqa-card"><h2 class="ogm-eqa-card-title"><span class="dashicons dashicons-clock" aria-hidden="true"></span> Recent AI requests</h2>';
+        if (!$log) {
+            echo '<div class="ogm-eqa-empty">No OpenAI requests recorded yet. Each one is listed here once it finishes.</div></div>';
+            return;
+        }
+        echo '<p class="description">The last ' . (int) self::REQUEST_LOG_MAX . ' OpenAI requests, newest first. <strong>Waited</strong>: time in OpenAI’s queue before it started working (seen at the page’s next check, so give or take a few seconds; — means it was never seen waiting or working). <strong>Took</strong>: from sending the request to collecting the result; OpenAI’s own time is in brackets when it reports one. <strong>Output</strong>: tokens the AI wrote, of which thinking. <strong>Tier</strong>: the processing tier OpenAI used. <strong>Fingerprint</strong>: two requests with the same fingerprint sent the AI exactly the same thing.'
+            . (self::queue_max_wait(self::META_SCAN_JOB) > 0 ? ' A request OpenAI hadn’t started within ' . (int) self::queue_max_wait(self::META_SCAN_JOB) . ' seconds is cancelled (it isn’t billed) and sent again directly, so it’s listed twice: “Sent again”, then the direct request.' : '')
+            . '</p>';
+        echo '<div class="ogm-eqa-table-scroll"><table class="ogm-eqa-cost-table ogm-eqa-request-log"><thead><tr><th>When</th><th>Post</th><th>Part</th><th>Model &middot; effort</th><th>Started by</th><th class="r">Waited</th><th class="r">Took</th><th>Tier</th><th class="r">Output (thinking)</th><th>Result</th><th>Fingerprint</th></tr></thead><tbody>';
+        $people = [];
+        foreach ($log as $e) {
+            $post_id = (int)($e['post'] ?? 0);
+            $post    = $post_id ? get_post($post_id) : null;
+            $title   = $post ? wp_strip_all_tags((string)$post->post_title) : '';
+            $title   = mb_strlen($title) > 48 ? mb_substr($title, 0, 47) . '…' : $title;
+
+            $uid  = (int)($e['uid'] ?? 0);
+            $role = (string)($e['by'] ?? '');
+            if ($uid && !array_key_exists($uid, $people)) {
+                $u = get_userdata($uid);
+                $people[$uid] = $u ? (string)$u->display_name : '';
+            }
+            $role_label = $role === '' ? '' : ($role === 'none' ? 'no role' : ucwords(str_replace(['_', '-'], ' ', $role)));
+            $who = ($uid && $people[$uid] !== '') ? $people[$uid] . ($role_label !== '' ? ' (' . $role_label . ')' : '') : ($role_label !== '' ? $role_label : '—');
+
+            $took = self::duration_phrase($e['took'] ?? null);
+            if (isset($e['oa']) && $e['oa'] !== null) $took .= ' (' . self::duration_phrase($e['oa']) . ')';
+            $out = (int)($e['out'] ?? 0);
+            $end = (string)($e['end'] ?? '');
+
+            echo '<tr>';
+            echo '<td>' . esc_html(wp_date('M j, g:i a', (int)($e['t'] ?? 0))) . '</td>';
+            echo '<td class="ogm-eqa-wrap">' . ($post_id ? '<a href="' . esc_url(admin_url('post.php?post=' . $post_id . '&action=edit')) . '">#' . esc_html($post_id) . '</a>' . ($title !== '' ? ' ' . esc_html($title) : '') : '—') . '</td>';
+            echo '<td>' . (($e['part'] ?? '') === 'notes' ? 'Notes' : 'Typos') . '</td>';
+            echo '<td><code>' . esc_html((string)($e['model'] ?? '')) . '</code>' . (($e['effort'] ?? '') !== '' ? ' &middot; ' . esc_html(ucfirst((string)$e['effort'])) : '') . '</td>';
+            echo '<td>' . esc_html($who) . '</td>';
+            echo '<td class="r">' . esc_html(self::duration_phrase($e['waited'] ?? null)) . '</td>';
+            echo '<td class="r">' . esc_html($took) . '</td>';
+            echo '<td>' . esc_html((string)($e['tier'] ?? '') !== '' ? (string)$e['tier'] : '—') . '</td>';
+            $think = array_key_exists('think', $e) && $e['think'] === null ? '' : ' (' . number_format((int)($e['think'] ?? 0)) . ')'; // a direct reply's thinking isn't counted (2.6.3)
+            echo '<td class="r">' . esc_html($out ? number_format($out) . $think : '—') . '</td>';
+            echo '<td>' . esc_html($ends[$end] ?? ($end !== '' ? ucfirst($end) : '—')) . '</td>';
+            echo '<td><code>' . esc_html((string)($e['fp'] ?? '') !== '' ? (string)$e['fp'] : '—') . '</code></td>';
+            echo '</tr>';
+        }
+        echo '</tbody></table></div></div>';
     }
 
     public static function render_settings_page() {
@@ -1360,7 +3580,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
 
         echo '<div class="ogm-eqa-layout">';
         echo '<div class="ogm-eqa-main">';
-        echo '<p class="ogm-eqa-intro">Pick a provider, add your API key, and choose a model. Scans run automatically in the background when a post enters one of the statuses you choose below.</p>';
+        echo '<p class="ogm-eqa-intro">Pick a provider, add your API key, and choose a model. Writers and editors click <strong>Check this post</strong> in the post editor to get typo and grammar fixes and Editor’s Notes.</p>';
 
         echo '<form method="post" action="options.php">';
         settings_fields(self::OPT_KEY);
@@ -1392,13 +3612,15 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '</table>';
         echo '</div>'; // panel
 
-        /* ---- Panel: When to scan ---- */
+        /* ---- Panel: The Copydesk box ---- */
+        $custom_ni    = self::custom_prompt($s['notes_instructions'] ?? '', self::default_notes_instructions());
+        $effective_ni = $custom_ni !== '' ? $custom_ni : self::default_notes_instructions();
         echo '<div class="ogm-eqa-card">';
-        echo '<h2 class="ogm-eqa-card-title"><span class="dashicons dashicons-clock" aria-hidden="true"></span> When to scan</h2>';
+        echo '<h2 class="ogm-eqa-card-title"><span class="dashicons dashicons-edit-page" aria-hidden="true"></span> Copydesk box</h2>';
         echo '<table class="form-table" role="presentation">';
 
         echo '<tr>';
-        echo '<th scope="row">Post types</th>';
+        echo '<th scope="row">Show the box on</th>';
         echo '<td>';
         foreach ($all_post_types as $pt => $obj) {
             $checked = in_array($pt, (array)$s['post_types'], true) ? 'checked' : '';
@@ -1407,24 +3629,44 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             echo esc_html($obj->labels->name);
             echo '</label>';
         }
-        echo '<p class="description">Which content types Copydesk watches and decorates.</p>';
+        echo '<p class="description">The post types whose editor shows the Copydesk box. Each <strong>Check this post</strong> click checks the last saved version for typos and grammar errors, and adds Editor’s Notes if they’re on below.</p>';
         echo '</td>';
         echo '</tr>';
 
         echo '<tr>';
-        echo '<th scope="row">Scan triggers</th>';
+        echo '<th scope="row"><label for="ogm-eqa-check-limit">Check limit</label></th>';
         echo '<td>';
-        echo '<p class="description" style="margin:0 0 4px;">Scan a post when it <strong>enters</strong> one of these statuses:</p>';
-        $sel_statuses = (array)($s['trigger_statuses'] ?? []);
-        foreach (get_post_stati(['internal' => false], 'objects') as $sk => $sobj) {
-            $checked = in_array($sk, $sel_statuses, true) ? 'checked' : '';
-            echo '<label style="display:block;margin:2px 0;">';
-            echo '<input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[trigger_statuses][]" value="' . esc_attr($sk) . '" ' . $checked . ' /> ';
-            echo esc_html($sobj->label) . ' <code>' . esc_html($sk) . '</code>';
-            echo '</label>';
+        echo 'Allow up to <input id="ogm-eqa-check-limit" name="' . esc_attr(self::OPT_KEY) . '[check_limit]" type="number" min="0" max="20" value="' . esc_attr((int)$s['check_limit']) . '" style="width:4.5em;" />'
+            . ' checks per post every <input id="ogm-eqa-check-window" name="' . esc_attr(self::OPT_KEY) . '[check_window]" type="number" min="1" max="1440" value="' . esc_attr((int)$s['check_window']) . '" style="width:5.5em;" aria-label="Minutes" /> minutes.';
+        echo '<p class="description">Keeps repeat clicks from running up the bill. The limit is per post and shared by everyone who works on it. Only checks that send a request count: checking an unchanged post again reuses its typo result for free. <strong>0</strong> means no limit. The monthly budget below applies as well.</p>';
+        echo '</td>';
+        echo '</tr>';
+
+        echo '<tr>';
+        echo '<th scope="row">Editor’s Notes</th>';
+        echo '<td>';
+        echo '<label><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[notes_enabled]" value="1" ' . checked(1, (int)$s['notes_enabled'], false) . ' /> Include Editor’s Notes</label>';
+        echo '<p class="description">Each check also suggests paragraphs to paste into the story, each placed after the paragraph it belongs with, plus up to five smaller suggestions — context, open questions, other perspectives, sources — folded under <em>More suggestions</em>. Copydesk never changes the post. Notes are a second request, sent alongside the typo check, so each check costs a little more.</p>';
+        $adds_now = self::adds_count($s['notes_adds'] ?? self::ADDS_MAX);
+        echo '<p style="margin:.6rem 0 0;"><label for="ogm-eqa-notes-adds">Paragraphs to add</label> <select id="ogm-eqa-notes-adds" name="' . esc_attr(self::OPT_KEY) . '[notes_adds]">';
+        foreach (self::ADDS_CHOICES as $c) {
+            echo '<option value="' . esc_attr($c) . '"' . selected($adds_now, $c, false) . '>' . esc_html($c) . '</option>';
         }
-        echo '<label style="display:block;margin:10px 0 2px;"><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[rescan_on_update]" value="1" ' . checked(1, (int)$s['rescan_on_update'], false) . ' /> Also re-scan when an already-eligible post is edited and saved again</label>';
-        echo '<p class="description">Tip: each scan is one API call, but unchanged content is skipped automatically — so re-saves rarely cost anything.</p>';
+        echo '</select></p>';
+        echo '<label style="display:block;margin-top:.6rem;"><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[notes_wording]" value="1" ' . checked(1, (int)$s['notes_wording'], false) . ' /> Write the paragraphs out, ready to paste</label>';
+        echo '<p class="description">Writes each paragraph in full, in plain words at about a 5th-grade reading level, ready to copy and paste. It sums up, explains, or connects the story’s own facts, and adds a new fact only when the AI is sure of it — nothing to fill in, and nothing guessed. Numbers that aren’t in the story are highlighted to check. Off: each suggestion says what the paragraph should cover, for the writer to write.</p>';
+        echo '</td>';
+        echo '</tr>';
+
+        echo '<tr>';
+        echo '<th scope="row"><label for="ogm-eqa-notes-instructions">Notes instructions</label></th>';
+        echo '<td>';
+        echo '<textarea id="ogm-eqa-notes-instructions" name="' . esc_attr(self::OPT_KEY) . '[notes_instructions]" rows="12" class="large-text code ogm-eqa-instructions">' . esc_textarea($effective_ni) . '</textarea>';
+        echo '<p style="margin:6px 0 0;">';
+        echo '<button type="button" class="button ogm-eqa-reset-notes-instructions">Reset to default</button> ';
+        echo '<span class="ogm-eqa-notes-instructions-state">' . ($custom_ni !== '' ? '<span class="ogm-eqa-badge ogm-eqa-badge-bad" title="Customized">customized</span>' : '<span class="ogm-eqa-badge ogm-eqa-badge-good" title="Using the built-in default">default</span>') . '</span>';
+        echo '</p>';
+        echo '<p class="description">The exact prompt sent with each Editor’s Notes request. Edit it to steer the suggestions — for example, remove a category your newsroom doesn’t want. While it matches the default, plugin updates keep improving it automatically; once customized, your version is used verbatim. The note format is enforced separately, so editing this can’t break the panel.</p>';
         echo '</td>';
         echo '</tr>';
 
@@ -1440,7 +3682,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '<th scope="row"><label for="ogm-eqa-max-tokens">Max output tokens</label></th>';
         echo '<td>';
         echo '<input id="ogm-eqa-max-tokens" name="' . esc_attr(self::OPT_KEY) . '[max_output_tokens]" type="number" min="' . esc_attr(self::MIN_TOKENS) . '" max="' . esc_attr(self::MAX_TOKENS) . '" value="' . esc_attr((int)$s['max_output_tokens']) . '" />';
-        echo '<p class="description">Caps how long the AI&rsquo;s reply can be for a <strong>single</strong> scan — i.e. how many typos it can list for one post. It is <strong>not</strong> a daily or monthly budget. Roughly 25&ndash;30 tokens per finding; reasoning models also spend some of this budget on hidden reasoning. If a scan reports hitting this limit, raise it (1000 is a comfortable default).</p>';
+        echo '<p class="description">Caps how long the AI&rsquo;s reply can be for a <strong>single</strong> typo check — i.e. how many fixes it can list for one post. It is <strong>not</strong> a daily or monthly budget. Roughly 25&ndash;30 tokens per finding. Copydesk adds separate room for the model&rsquo;s thinking automatically, sized to the Effort setting, so you don&rsquo;t need to raise this for reasoning models. If a check reports hitting this limit, raise it (1000 is a comfortable default). Editor’s Notes have their own allowance.</p>';
         echo '</td>';
         echo '</tr>';
 
@@ -1448,22 +3690,22 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '<th scope="row"><label for="ogm-eqa-budget">Monthly budget</label></th>';
         echo '<td>';
         echo '$ <input id="ogm-eqa-budget" name="' . esc_attr(self::OPT_KEY) . '[monthly_budget_usd]" type="number" min="0" step="0.01" value="' . esc_attr((string)($s['monthly_budget_usd'] ?? 0)) . '" style="width:8em;" />';
-        echo '<p class="description">Optional safety cap on estimated spend per calendar month (UTC). Leave <strong>0</strong> for no cap. When exceeded, scans are skipped until the next month or you raise the cap. See <a href="' . esc_url(admin_url('admin.php?page=ogm-editorial-qa-costs')) . '">Costs</a>.</p>';
+        echo '<p class="description">Optional safety cap on estimated spend per calendar month (UTC). Leave <strong>0</strong> for no cap. When it’s reached, checks are refused until the next month or you raise the cap. See <a href="' . esc_url(admin_url('admin.php?page=ogm-editorial-qa-costs')) . '">Costs</a>.</p>';
         echo '</td>';
         echo '</tr>';
 
         echo '<tr>';
         echo '<th scope="row">Behavior</th>';
         echo '<td>';
-        echo '<label style="display:block;margin:2px 0;"><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[strip_html]" value="1" ' . checked(1, (int)$s['strip_html'], false) . ' /> Strip HTML before scanning</label>';
+        echo '<label style="display:block;margin:2px 0;"><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[strip_html]" value="1" ' . checked(1, (int)$s['strip_html'], false) . ' /> Strip HTML before checking</label>';
         echo '</td>';
         echo '</tr>';
 
-        // Scan instructions (the system prompt sent with every scan).
-        $custom_ci    = trim((string)($s['custom_instructions'] ?? ''));
+        // Typo & grammar instructions (the system prompt sent with every typo check).
+        $custom_ci    = self::custom_prompt($s['custom_instructions'] ?? '', self::default_typo_instructions());
         $effective_ci = $custom_ci !== '' ? $custom_ci : self::default_typo_instructions();
         echo '<tr>';
-        echo '<th scope="row"><label for="ogm-eqa-instructions">Scan instructions</label></th>';
+        echo '<th scope="row"><label for="ogm-eqa-instructions">Typo &amp; grammar instructions</label></th>';
         echo '<td>';
         echo '<textarea id="ogm-eqa-instructions" name="' . esc_attr(self::OPT_KEY) . '[custom_instructions]" rows="12" class="large-text code ogm-eqa-instructions">' . esc_textarea($effective_ci) . '</textarea>';
         echo '<p style="margin:6px 0 0;">';
@@ -1503,9 +3745,16 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         echo '<ul class="ogm-eqa-glance">';
         echo '<li><span class="label">Provider</span><span class="value">' . esc_html($label) . '</span></li>';
         echo '<li><span class="label">Model</span><span class="value"><code>' . esc_html($model ?: '—') . '</code></span></li>';
+        $eff = self::active_effort($s);
+        $eff_label = !self::effort_levels($provider, self::active_model($s)) ? '—' : ($eff === '' ? 'Auto' : ($eff === 'xhigh' ? 'Extra high' : ucfirst($eff)));
+        echo '<li><span class="label">Effort (notes)</span><span class="value">' . esc_html($eff_label) . '</span></li>';
         echo '<li><span class="ogm-eqa-dot ' . ($key_set ? 'is-on' : '') . '"></span><span class="label">API key</span><span class="value">' . ($key_set ? 'Configured' : 'Not set') . '</span></li>';
-        $trigger_count = count((array)($s['trigger_statuses'] ?? []));
-        echo '<li><span class="ogm-eqa-dot ' . ($trigger_count ? 'is-on' : '') . '"></span><span class="label">Auto-scan</span><span class="value">' . ($trigger_count ? esc_html(sprintf('%d status%s', $trigger_count, $trigger_count === 1 ? '' : 'es')) : 'Off') . '</span></li>';
+        $limit = (int)($s['check_limit'] ?? 0);
+        echo '<li><span class="label">Limit</span><span class="value">' . esc_html($limit > 0 ? sprintf('%d per post / %d min', $limit, (int)$s['check_window']) : 'None') . '</span></li>';
+        $notes_on = !empty($s['notes_enabled']);
+        $adds_n = self::adds_count($s['notes_adds'] ?? self::ADDS_MAX);
+        $notes_label = !$notes_on ? 'Off' : sprintf(!empty($s['notes_wording']) ? '%d drafted %s' : '%d %s to suggest', $adds_n, $adds_n === 1 ? 'paragraph' : 'paragraphs');
+        echo '<li><span class="ogm-eqa-dot ' . ($notes_on ? 'is-on' : '') . '"></span><span class="label">Editor’s Notes</span><span class="value">' . esc_html($notes_label) . '</span></li>';
         echo '</ul>';
         echo '</div>';
 
@@ -1527,7 +3776,8 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         $mdl_field = $is_anthropic ? 'anthropic_model'   : 'openai_model';
         $const     = $is_anthropic ? 'OGM_EQA_ANTHROPIC_API_KEY' : 'OGM_EQA_OPENAI_API_KEY';
         $const_set = defined($const) && constant($const);
-        $eg        = $is_anthropic ? 'e.g. claude-haiku-4-5' : 'e.g. gpt-4o-mini';
+        $rec       = self::RECOMMENDED_MODELS[$provider];
+        $eg        = 'recommended: ' . $rec;
         $key_url   = $is_anthropic ? 'https://console.anthropic.com/settings/keys' : 'https://platform.openai.com/api-keys';
         $key_host  = $is_anthropic ? 'console.anthropic.com' : 'platform.openai.com';
         $id_key    = 'ogm-eqa-' . $provider . '-key';
@@ -1547,7 +3797,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         // and disabled — never echo the secret into the page or submit it.
         $key_val = $const_set ? '' : (string)($s[$key_field] ?? '');
         echo '<input id="' . esc_attr($id_key) . '" name="' . esc_attr(self::OPT_KEY) . '[' . esc_attr($key_field) . ']" type="password" class="regular-text" value="' . esc_attr($key_val) . '" autocomplete="off"' . ($const_set ? ' disabled placeholder="Set in wp-config.php"' : '') . ' />';
-        echo '<p class="description"><a href="' . esc_url($key_url) . '" target="_blank" rel="noopener">Create a ' . esc_html($label) . ' key at ' . esc_html($key_host) . ' <span class="dashicons dashicons-external" style="font-size:14px;width:14px;height:14px;vertical-align:text-bottom;"></span></a></p>';
+        echo '<p class="description"><a href="' . esc_url($key_url) . '" target="_blank" rel="noopener">Create an ' . esc_html($label) . ' key at ' . esc_html($key_host) . ' <span class="dashicons dashicons-external" style="font-size:14px;width:14px;height:14px;vertical-align:text-bottom;"></span></a></p>';
         if ($const_set) {
             echo '<p class="description">Currently provided by <code>' . esc_html($const) . '</code> in wp-config.php — this field is ignored at runtime.</p>';
         } else {
@@ -1563,9 +3813,19 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
 
         $choices = self::get_model_choices($provider);
         $current = (string)($s[$mdl_field] ?? '');
-        echo '<select id="' . esc_attr($id_mdl) . '" name="' . esc_attr(self::OPT_KEY) . '[' . esc_attr($mdl_field) . ']">';
+        $id_eff  = 'ogm-eqa-' . $provider . '-effort';
+        // Which effort levels each listed model accepts — the effort dropdown
+        // below is rebuilt from this when the model changes.
+        $effort_map = [];
         foreach ($choices as $mc) {
-            echo '<option value="' . esc_attr($mc) . '"' . selected($current, $mc, false) . '>' . esc_html($mc) . '</option>';
+            $effort_map[$mc] = self::effort_levels($provider, $mc);
+        }
+        echo '<select id="' . esc_attr($id_mdl) . '" name="' . esc_attr(self::OPT_KEY) . '[' . esc_attr($mdl_field) . ']" class="ogm-eqa-model-select"'
+            . ' data-effort-target="' . esc_attr($id_eff) . '"'
+            . ' data-recommended="' . esc_attr($rec) . '"'
+            . ' data-effort-map="' . esc_attr(wp_json_encode($effort_map)) . '">';
+        foreach ($choices as $mc) {
+            echo '<option value="' . esc_attr($mc) . '"' . selected($current, $mc, false) . '>' . esc_html($mc . ($mc === $rec ? ' — recommended' : '')) . '</option>';
         }
         echo '</select> ';
 
@@ -1581,91 +3841,873 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             echo '<p class="description ogm-eqa-refresh-meta">Showing a default list (' . esc_html($eg) . '). Save the ' . esc_html($label) . ' API key, then click <strong>Refresh ' . esc_html($label) . ' models</strong>.</p>';
         }
 
+        echo '<p class="description">Recommended: <code>' . esc_html($rec) . '</code> — current, low-cost, and plenty for typo checks and Editor’s Notes. Bigger models cost 20–100× more per check without finding more typos.</p>';
+        echo '</td>';
+        echo '</tr>';
+
+        // Effort row: only the levels the selected model accepts.
+        $eff_field = $provider . '_effort';
+        $levels    = self::effort_levels($provider, $current !== '' ? $current : $rec);
+        $saved     = (string)($s[$eff_field] ?? '');
+        if ($saved !== '' && $levels && !in_array($saved, $levels, true)) $saved = self::nearest_effort($levels, $saved);
+        echo '<tr' . $row_attr . '>';
+        echo '<th scope="row"><label for="' . esc_attr($id_eff) . '">' . esc_html($label) . ' effort</label></th>';
+        echo '<td>';
+        echo '<select id="' . esc_attr($id_eff) . '" name="' . esc_attr(self::OPT_KEY) . '[' . esc_attr($eff_field) . ']" class="ogm-eqa-effort-select"'
+            . ' data-labels="' . esc_attr(wp_json_encode(self::EFFORT_LABELS)) . '"' . ($levels ? '' : ' disabled') . '>';
+        echo '<option value=""' . selected($saved, '', false) . '>' . esc_html(self::EFFORT_LABELS['']) . '</option>';
+        foreach ($levels as $l) {
+            echo '<option value="' . esc_attr($l) . '"' . selected($saved, $l, false) . '>' . esc_html(self::EFFORT_LABELS[$l]) . '</option>';
+        }
+        echo '</select>';
+        echo '<p class="description ogm-eqa-effort-none"' . ($levels ? ' hidden' : '') . '>This model has no effort setting — it answers without a separate thinking step.</p>';
+        echo '<p class="description">How hard the model thinks before it writes Editor’s Notes. <strong>Auto</strong> uses Medium. Typo checks always use Low (or the model’s nearest level): thinking harder doesn’t find more typos, it just makes writers wait. Higher levels can make notes more thorough but are slower and cost more, because thinking is billed as output. <strong>Extra high</strong> and <strong>Max</strong> can take minutes per request. With OpenAI that’s fine: each request runs as a background job that the page checks on, so a host or proxy that stops long requests can’t cut it off. Notes still running after 3 minutes are stopped (5 at High, 10 at Extra high, 15 at Max), so a stalled request can’t keep a writer waiting, and a request OpenAI hasn’t started within 30 seconds is sent again the ordinary way; Copydesk → Costs lists recent requests and how long each took. With Anthropic, a request must finish within your server’s time limit (many hosts stop requests after 30–60 seconds); if the page says your server stopped it, choose a lower Effort.</p>';
         echo '</td>';
         echo '</tr>';
     }
 
-    /** --------- Meta box --------- */
+    /** --------- The Copydesk box --------- */
 
     public static function register_meta_box() {
         $s = self::settings();
-        $post_types = (array)($s['post_types'] ?? ['post']);
-
-        foreach ($post_types as $pt) {
-            add_meta_box(
-                'ogm-eqa-metabox',
-                'Copydesk (AI Typos)',
-                [__CLASS__, 'render_meta_box'],
-                $pt,
-                'side',
-                'high'
-            );
+        foreach ((array)($s['post_types'] ?? ['post']) as $pt) {
+            add_meta_box('ogm-eqa-metabox', 'Copydesk', [__CLASS__, 'render_meta_box'], $pt, 'side', 'high');
         }
     }
 
+    /**
+     * The box: the Check this post button, then a section per part — typos &
+     * grammar first, then Editor's Notes when they're on. The script fills the
+     * sections in as each part finishes (ogm-eqa-admin.js).
+     */
     public static function render_meta_box($post) {
         if (!($post instanceof WP_Post)) return;
+        $s   = self::settings();
+        $st  = self::box_state($post->ID, $s);
+        $lim = $st['limit'];
 
-        $issues   = (int)get_post_meta($post->ID, self::META_ISSUE_COUNT, true);
-        $last_raw = (string)get_post_meta($post->ID, self::META_LAST_SCANNED_GM, true);
-        $last     = $last_raw ? get_date_from_gmt($last_raw, 'Y-m-d H:i:s') : '';
-        $model    = (string)get_post_meta($post->ID, self::META_MODEL, true);
-        $err      = (string)get_post_meta($post->ID, self::META_ERROR, true);
-        $costm    = get_post_meta($post->ID, self::META_COST, true);
-        $cost_str = ($costm !== '' && $costm !== null) ? self::format_usd((int)$costm) : '';
-
-        if ($err !== '') {
-            $badge = '<span class="ogm-eqa-badge ogm-eqa-badge-bad">Error</span>';
-        } elseif ($last_raw === '') {
-            $badge = '<span class="ogm-eqa-badge-scanning">Not scanned</span>';
-        } else {
-            $badge = $issues > 0
-                ? '<span class="ogm-eqa-badge ogm-eqa-badge-bad">Issues: '.esc_html($issues).'</span>'
-                : '<span class="ogm-eqa-badge ogm-eqa-badge-good">Clean</span>';
-        }
-
-        echo '<div class="ogm-eqa-metabox">';
-        echo '<div class="ogm-eqa-badge-wrap">' . $badge . '</div>';
-
-        echo '<p class="description ogm-eqa-lastscan" style="margin-top:6px;' . ($last ? '' : 'display:none;') . '">Last scan: <span class="ogm-eqa-lastscan-val">' . esc_html($last) . '</span></p>';
-        echo '<p class="description ogm-eqa-costline" style="margin-top:2px;' . ($cost_str ? '' : 'display:none;') . '">Est. cost: <span class="ogm-eqa-cost-val">' . esc_html($cost_str) . '</span></p>';
-        if ($model) {
-            echo '<p class="description" style="display:none;">Model: <code>'.esc_html($model).'</code></p>';
-        }
-        echo '<p class="ogm-eqa-errline" style="color:#b32d2e;' . ($err ? '' : 'display:none;') . '"><strong>Error:</strong> <span class="ogm-eqa-err-val">' . esc_html($err) . '</span> <button type="button" class="button-link ogm-eqa-clear-error" data-post-id="' . esc_attr($post->ID) . '" data-context="metabox">Dismiss</button></p>';
-
-        // Hide the (possibly stale) report while an error is showing.
-        echo '<div class="ogm-eqa-report-wrap">' . ($err !== '' ? '' : self::render_report_html($post->ID)) . '</div>';
-
-        echo '<p style="margin-top:10px;">';
-        echo '<button type="button" class="button ogm-eqa-rescan" data-post-id="'.esc_attr($post->ID).'" data-context="metabox" data-scanned="'.esc_attr($last_raw).'">Rescan</button> ';
-        echo '<span class="ogm-eqa-rescan-status" style="margin-left:6px;"></span>';
+        echo '<div class="ogm-eqa-box" data-post-id="' . esc_attr($post->ID) . '">';
+        echo '<p class="ogm-eqa-actions">';
+        echo '<button type="button" class="button button-primary ogm-eqa-check"' . ($lim['limited'] ? ' disabled data-retry-in="' . esc_attr($lim['retry_in']) . '"' : '') . '>Check this post</button>';
+        echo '<span class="spinner"></span>';
+        // 2.6.0: the hint sits beside the button, not on a line of its own.
+        echo '<span class="description ogm-eqa-hint">Checks the last <strong>saved</strong> version.</span>';
         echo '</p>';
-
+        echo '<p class="ogm-eqa-status" role="status" aria-live="polite"></p>';
+        // Live regions: a limit reached, or a blank found after a save, is announced.
+        echo '<p class="ogm-eqa-limit" role="status" aria-live="polite" tabindex="-1"' . ($lim['limited'] ? '' : ' hidden') . '>' . esc_html($lim['message']) . '</p>';
+        echo '<p class="ogm-eqa-blanks" role="status" aria-live="polite"' . ($st['blanks']['count'] ? '' : ' hidden') . '>' . esc_html($st['blanks']['message']) . '</p>';
+        self::render_section('typos', 'Typos & grammar', $st['typos']);
+        if ($st['notes'] !== null) {
+            self::render_section('notes', 'Editor’s Notes', $st['notes']);
+        }
         echo '</div>';
     }
 
-    /** The report block HTML (disclaimer + numbered list, or the clean line). Shared by the meta box + Live Rescan poll. */
-    private static function render_report_html($post_id) {
-        $report = (string)get_post_meta($post_id, self::META_REPORT, true);
-        if ($report === '') return '';
+    /**
+     * One part's section. data-pending: the part is still running (e.g. the
+     * page was reloaded mid-check) — the script watches for its result.
+     * 2.6.0: the title carries the part's status pill (Clean, "3 to fix",
+     * Error) in a slot the script refills from the part's 'badge'.
+     */
+    private static function render_section($part, $title, array $state) {
+        echo '<div class="ogm-eqa-section ogm-eqa-section-' . esc_attr($part) . '" data-part="' . esc_attr($part) . '"' . (!empty($state['pending']) ? ' data-pending="1"' : '') . '>';
+        echo '<h3 class="ogm-eqa-section-title">' . esc_html($title) . ' <span class="ogm-eqa-section-badge">' . (string)($state['badge'] ?? '') . '</span></h3>';
+        echo '<p class="ogm-eqa-section-status" role="status" aria-live="polite"></p>';
+        // For screen readers: what the part found, once it finishes (the body isn't live).
+        echo '<p class="screen-reader-text ogm-eqa-section-done" role="status" aria-live="polite"></p>';
+        echo '<div class="ogm-eqa-section-body">' . $state['html'] . '</div>';
+        echo '</div>';
+    }
 
-        // Exact match only — a finding merely CONTAINING this phrase must not
-        // clean-render the report.
-        if (preg_match('/^no obvious typos detected\.?$/i', trim($report))) {
-            return '<div class="ogm-eqa-report">' . esc_html($report) . '</div>';
+    /**
+     * Everything the box shows, as data: each part's state and HTML, whether
+     * anything is still running, the check limit, and the [TK: …] blanks
+     * left in the saved post. Shared by the box and the start and status
+     * replies (one escaping path). 'notes' is null when they're off.
+     */
+    private static function box_state($post_id, $s) {
+        $typos = self::part_state($post_id, 'typos');
+        $notes = !empty($s['notes_enabled']) ? self::part_state($post_id, 'notes') : null;
+        return [
+            'typos'   => $typos,
+            'notes'   => $notes,
+            'pending' => $typos['pending'] || ($notes !== null && $notes['pending']),
+            'limit'   => self::limit_state($post_id, $s, get_current_user_id()),
+            'blanks'  => self::blanks_state($post_id),
+        ];
+    }
+
+    /**
+     * A part's direct run that ended with no result — the host cut the
+     * request off, or PHP died — leaves its run open with no lock and no
+     * job. Store an error for it, once, so the box doesn't present the older
+     * result as this check's outcome. (A result that arrives after all
+     * replaces the error: apply_scan_result() / finish_notes() clear it.)
+     */
+    private static function settle_cut_off_run($post_id, $part) {
+        $post_id = (int)$post_id;
+        $key = $part === 'typos' ? self::META_TYPOS_RUN : self::META_NOTES_RUN;
+        wp_cache_delete($post_id, 'post_meta');
+        $run = get_post_meta($post_id, $key, true);
+        if (!is_array($run) || !empty($run['done']) || empty($run['id']) || !is_string($run['id'])) return;
+        if (self::run_in_flight($post_id, $part)) return;
+        if (self::read_job($post_id, $part === 'typos' ? self::META_SCAN_JOB : self::META_NOTES_JOB)) return; // the job finishes it
+        $msg = 'The last check stopped before it finished — the server may have cut the request off. Click Check this post to try again.';
+        if ($part === 'typos') {
+            delete_post_meta($post_id, self::META_TYPOS_SIG);
+            self::typos_fail($post_id, $run['id'], $msg);
+        } else {
+            self::notes_fail($post_id, $run['id'], $msg);
+        }
+    }
+
+    /** One part's state: ['pending', 'status', 'badge', 'html', + 'issues' (typos) or 'count' (notes)]. */
+    private static function part_state($post_id, $part) {
+        $post_id = (int)$post_id;
+        self::settle_cut_off_run($post_id, $part);
+        if ($part === 'typos') {
+            $pending = (bool) self::read_job($post_id, self::META_SCAN_JOB) || self::run_in_flight($post_id, 'typos');
+            $report  = (string)get_post_meta($post_id, self::META_REPORT, true);
+            $err     = (string)get_post_meta($post_id, self::META_ERROR, true);
+            $issues  = ($report === '' || self::is_clean_report($report)) ? 0 : (int)get_post_meta($post_id, self::META_ISSUE_COUNT, true);
+            return [
+                'pending' => $pending,
+                'status'  => $err !== '' ? 'error' : ($report === '' ? 'none' : ($issues > 0 ? 'issues' : 'clean')),
+                'issues'  => $issues,
+                'badge'   => self::typos_badge_html($err, $report, $issues),
+                'html'    => self::render_typos_html($post_id),
+            ];
+        }
+        $pending = (bool) self::read_job($post_id, self::META_NOTES_JOB) || self::run_in_flight($post_id, 'notes');
+        $rec     = get_post_meta($post_id, self::META_NOTES, true);
+        $err     = get_post_meta($post_id, self::META_NOTES_ERROR, true);
+        return [
+            'pending' => $pending,
+            'status'  => is_array($err) ? 'error' : (is_array($rec) ? 'done' : 'none'),
+            'count'   => is_array($rec) ? count((array)($rec['notes'] ?? [])) + count((array)($rec['add'] ?? [])) : 0,
+            'adds'    => is_array($rec) ? count((array)($rec['add'] ?? [])) : 0,
+            'badge'   => '',
+            'html'    => self::render_notes_section($post_id),
+        ];
+    }
+
+    /**
+     * True while a part's direct request is still running: its run isn't
+     * done and its lock still holds that run's check id. (A background job
+     * shows as its job meta instead.) A request the host killed stops
+     * counting once the page releases its lock, or the lock expires.
+     */
+    private static function run_in_flight($post_id, $part) {
+        $run = get_post_meta((int)$post_id, $part === 'typos' ? self::META_TYPOS_RUN : self::META_NOTES_RUN, true);
+        if (!is_array($run) || !empty($run['done']) || empty($run['id'])) return false;
+        return get_transient('ogm_eqa_' . $part . '_lock_' . (int)$post_id) === $run['id'];
+    }
+
+    /**
+     * The typos section's status pill (2.6.0: in the section title, not the
+     * body): Error, "n to fix", Clean, or '' before the first check.
+     */
+    private static function typos_badge_html($err, $report, $issues) {
+        if ((string)$err !== '') return '<span class="ogm-eqa-badge ogm-eqa-badge-bad">Error</span>';
+        if ((string)$report === '') return '';
+        return (int)$issues > 0
+            ? '<span class="ogm-eqa-badge ogm-eqa-badge-bad">' . esc_html((int)$issues) . ' to fix</span>'
+            : '<span class="ogm-eqa-badge ogm-eqa-badge-good">Clean</span>';
+    }
+
+    /**
+     * Whether the box shows each check's estimated cost (2.6.0): only to
+     * those who can open the Costs page. Writers see when it was checked.
+     */
+    private static function can_see_costs() {
+        return current_user_can('manage_options');
+    }
+
+    /**
+     * The typos section: stale warning, the fixes (or the error), and a
+     * footer line. The status pill is in the title (typos_badge_html()).
+     */
+    private static function render_typos_html($post_id) {
+        $err    = (string)self::restored(get_post_meta($post_id, self::META_ERROR, true));
+        $report = (string)self::restored(get_post_meta($post_id, self::META_REPORT, true));
+
+        if ($err !== '') {
+            // The last check failed: show why, not the older (possibly stale) report.
+            $when = (string)get_post_meta($post_id, self::META_ERROR_GMT, true);
+            return '<p class="ogm-eqa-errline">' . esc_html($err) . '</p>'
+                . ($when !== '' ? '<p class="description ogm-eqa-foot">' . esc_html(get_date_from_gmt($when, 'M j, g:i a')) . '</p>' : '');
+        }
+        if ($report === '') {
+            return '<p class="description ogm-eqa-empty">Not checked yet.</p>';
         }
 
-        $out  = '<p class="ogm-eqa-disclaimer">Heads up — AI isn&rsquo;t perfect. One or more of these may not actually be typos.</p>';
-        $out .= '<ol class="ogm-eqa-list">';
+        $out  = '';
+        $post = get_post($post_id);
+        $hash = (string)get_post_meta($post_id, self::META_HASH, true);
+        if ($post && $hash !== '' && !hash_equals($hash, self::typos_material($post, self::settings())['hash'])) {
+            $out .= '<p class="ogm-eqa-stale">The post has changed since this check.</p>';
+        }
+        $out .= self::render_report_html($post_id);
+
+        $foot = [];
+        $last = (string)get_post_meta($post_id, self::META_LAST_SCANNED_GM, true);
+        if ($last !== '') {
+            $foot[] = 'Checked ' . get_date_from_gmt($last, 'M j, g:i a');
+        }
+        $costm = get_post_meta($post_id, self::META_COST, true);
+        if ($costm !== '' && $costm !== null && self::can_see_costs()) {
+            $foot[] = 'est. cost ' . self::format_usd((int)$costm);
+        }
+        if ($foot) {
+            $out .= '<p class="description ogm-eqa-foot">' . esc_html(implode(' · ', $foot)) . '</p>';
+        }
+        return $out;
+    }
+
+    /**
+     * The fixes, one per line, then a one-line reminder that AI can be
+     * wrong. A clean report shows nothing here: the title's Clean pill says
+     * it (2.6.0).
+     */
+    private static function render_report_html($post_id) {
+        $report = (string)self::restored(get_post_meta($post_id, self::META_REPORT, true));
+        if ($report === '') return '';
+
+        // Exact match only — a finding merely CONTAINING the clean wording
+        // must not clean-render the report.
+        if (self::is_clean_report($report)) return '';
+
+        $out = '<ul class="ogm-eqa-list ogm-eqa-fixes">';
         foreach (preg_split('/\r\n|\r|\n/', $report) as $line) {
             $line = trim($line);
             if ($line === '') continue;
             $line = preg_replace('/^\d+\.?\s*/', '', $line);
-            $out .= '<li>' . esc_html($line) . '</li>';
+            [$class, $html] = self::fix_html($line);
+            $out .= '<li class="ogm-eqa-fix' . $class . '">' . $html . '</li>';
         }
-        $out .= '</ol>';
+        $out .= '</ul>';
+        $out .= '<p class="ogm-eqa-disclaimer">AI can be wrong — skip any that aren’t really mistakes.</p>';
         return $out;
+    }
+
+    /**
+     * One report line as HTML (2.6.0): "LOC: change 'X' to 'Y'" reads as
+     * X → Y (struck out, then bold), and "LOC: 'X' doesn't match 'Y' — …"
+     * as "X or Y — the story says both". A fix in the title is tagged
+     * Headline. Screen readers hear "Change X to Y". Any other line (a
+     * report stored in an older format) shows as written. Returns
+     * [extra class, html].
+     */
+    private static function fix_html($line) {
+        $where = function ($loc) {
+            return $loc === 'TITLE' ? '<span class="ogm-eqa-fix-where">Headline<span class="screen-reader-text">:</span></span> ' : '';
+        };
+        // The line is laid out only when it splits one way (2.6.1): the
+        // report quotes the words as they are, so a second "' to '" (or
+        // "' doesn't match '") inside them leaves two possible splits, and
+        // the wrong one would show the wrong words as the fix. Counted with
+        // overlaps, so "'a' to ' to 'b'" is caught too.
+        $once = function ($sep) use ($line) {
+            return preg_match_all('/(?=' . preg_quote($sep, '/') . ')/u', $line) === 1;
+        };
+        if ($once("' to '") && preg_match("/^(TITLE|BODY): change '(.*)' to '(.*)'$/su", $line, $m)) {
+            return ['', $where($m[1])
+                . '<span class="screen-reader-text">Change </span>'
+                . '<span class="ogm-eqa-fix-bad">' . esc_html($m[2]) . '</span>'
+                . '<span class="screen-reader-text"> to </span>'
+                . '<span class="ogm-eqa-fix-arrow" aria-hidden="true">→</span>'
+                . '<span class="ogm-eqa-fix-good">' . esc_html($m[3]) . '</span>'];
+        }
+        if ($once("' doesn't match '") && preg_match("/^(TITLE|BODY): '(.*)' doesn't match '(.*)' — check which is right$/su", $line, $m)) {
+            return [' ogm-eqa-fix-conflict', $where($m[1])
+                . '<span class="ogm-eqa-fix-both">' . esc_html($m[2]) . '</span> or '
+                . '<span class="ogm-eqa-fix-both">' . esc_html($m[3]) . '</span>'
+                . ' <span class="ogm-eqa-fix-hint">— the story says both; check which is right</span>'];
+        }
+        return ['', esc_html($line)];
+    }
+
+    /**
+     * A paragraph's opening words in quotation marks (2.6.0): when the
+     * paragraph itself opens with a quote, its own marks give way to ours,
+     * so it never shows as ““…
+     */
+    private static function quoted_excerpt($excerpt) {
+        $ex = trim((string)$excerpt);
+        if (preg_match('/^["“„«]/u', $ex)) {
+            $ex = preg_replace('/^["“„«]+\s*/u', '', $ex);
+            $ex = preg_replace('/\s*["”»]+(…?)$/u', '$1', $ex);
+        }
+        return '“' . $ex . '”';
+    }
+
+    /** The notes section: the last request's error, the notes, or what notes are for. */
+    private static function render_notes_section($post_id) {
+        $err = self::restored(get_post_meta($post_id, self::META_NOTES_ERROR, true));
+        if (is_array($err) && (string)($err['message'] ?? '') !== '') {
+            return '<p class="ogm-eqa-errline"><strong>Error:</strong> ' . esc_html((string)$err['message']) . '</p>'
+                . (!empty($err['gmt']) ? '<p class="description ogm-eqa-foot">' . esc_html(get_date_from_gmt((string)$err['gmt'], 'M j, g:i a')) . '</p>' : '');
+        }
+        $html = self::render_notes_html($post_id);
+        return $html !== '' ? $html : '<p class="description ogm-eqa-empty">Paragraphs to paste into this story, written out for you in plain words, plus more suggestions: context, open questions, other perspectives, and sources. Copydesk never changes your post.</p>';
+    }
+
+    /**
+     * The notes: stale warning, disclaimer, the notes, and a footer line.
+     * Returns '' when the post has no notes yet.
+     */
+    private static function render_notes_html($post_id) {
+        $rec = self::restored(get_post_meta($post_id, self::META_NOTES, true));
+        if (!is_array($rec) || !isset($rec['notes']) || !is_array($rec['notes'])) return '';
+
+        $out  = '';
+        $post = get_post($post_id);
+        if ($post && !empty($rec['hash']) && !hash_equals((string)$rec['hash'], self::notes_material($post)['hash'])) {
+            $out .= '<p class="ogm-eqa-stale">The post has changed since these notes were written.</p>';
+        }
+
+        $notes = array_values(array_filter($rec['notes'], 'is_array'));
+        $adds  = array_values(array_filter((array)($rec['add'] ?? []), 'is_array'));
+        if (!$notes && !$adds) {
+            $out .= '<p class="ogm-eqa-notes-none">No suggestions — this story already covers the bases.</p>';
+        } elseif (($rec['layout'] ?? '') === 'grow') {
+            // 2.2.0: the paragraphs to add under the section's own title.
+            // 2.5.0: the smaller notes fold away under More suggestions, so
+            // the paragraphs to paste are what the writer sees (2.2–2.4: an
+            // Additional notes heading). With no paragraphs, they show as is.
+            $out .= '<p class="ogm-eqa-disclaimer">AI drafts — edit them, and check every fact before you publish.</p>';
+            if ($adds) $out .= self::render_add_list($adds);
+            if ($notes && $adds) {
+                $out .= '<details class="ogm-eqa-more"><summary class="ogm-eqa-more-toggle">More suggestions (' . count($notes) . ')</summary>'
+                    . self::render_note_list($notes) . '</details>';
+            } elseif ($notes) {
+                $out .= self::render_note_list($notes);
+            }
+        } else {
+            $out .= '<p class="ogm-eqa-disclaimer">Suggestions, not facts — check anything before you add it.</p>';
+            if (($rec['order'] ?? '') === 'rank') {
+                // Ranked (2.1.x): the top NOTES_TOP sit under the section's
+                // own title; the rest under Additional notes.
+                $out .= self::render_note_list(array_slice($notes, 0, self::NOTES_TOP));
+                if (count($notes) > self::NOTES_TOP) {
+                    $out .= '<h3 class="ogm-eqa-section-title ogm-eqa-notes-more">Additional notes</h3>'
+                        . self::render_note_list(array_slice($notes, self::NOTES_TOP));
+                }
+            } else {
+                // Notes stored before 2.1.0 are in story order: one list, said so.
+                if (count($notes) >= 2) {
+                    $out .= '<p class="description ogm-eqa-notes-order">In story order.</p>';
+                }
+                $out .= self::render_note_list($notes);
+            }
+        }
+
+        $foot = [];
+        if (!empty($rec['gmt'])) {
+            $foot[] = 'Written ' . get_date_from_gmt((string)$rec['gmt'], 'M j, g:i a');
+        }
+        if (isset($rec['cost']) && $rec['cost'] !== null && $rec['cost'] !== '' && self::can_see_costs()) {
+            $foot[] = 'est. cost ' . self::format_usd((int)$rec['cost']);
+        }
+        if ($foot) {
+            $out .= '<p class="description ogm-eqa-foot">' . esc_html(implode(' · ', $foot)) . '</p>';
+        }
+        return $out;
+    }
+
+    /** A list of notes, each with its type, where it applies, the note, why, and any suggested wording. */
+    private static function render_note_list(array $notes) {
+        $out = '<ul class="ogm-eqa-notes">';
+        foreach ($notes as $n) {
+            $type = isset(self::NOTE_TYPES[$n['type'] ?? '']) ? $n['type'] : 'context';
+            $para = (int)($n['paragraph'] ?? 0);
+            $where = $para > 0
+                ? '¶' . $para . (!empty($n['excerpt']) ? ' · ' . self::quoted_excerpt($n['excerpt']) : '')
+                : 'Whole story';
+            $out .= '<li class="ogm-eqa-note ogm-eqa-note-' . esc_attr($type) . '"' . self::no_draft_attr($n) . '>';
+            $out .= '<div class="ogm-eqa-note-head"><span class="ogm-eqa-note-type">' . esc_html(self::NOTE_TYPES[$type]) . '</span> <span class="ogm-eqa-note-where">' . esc_html($where) . '</span></div>';
+            $out .= '<div class="ogm-eqa-note-text">' . esc_html((string)($n['note'] ?? '')) . '</div>';
+            if (!empty($n['why'])) {
+                $out .= '<div class="ogm-eqa-note-why">' . esc_html((string)$n['why']) . '</div>';
+            }
+            $wording = is_string($n['wording'] ?? null) ? trim($n['wording']) : '';
+            if ($wording !== '') {
+                $flags = array_values(array_filter((array)($n['flags'] ?? []), 'is_scalar'));
+                $out .= '<div class="ogm-eqa-note-wording">'
+                    . '<span class="ogm-eqa-note-wording-label">Suggested wording</span>'
+                    . '<p class="ogm-eqa-note-wording-text">' . implode(' ', self::wording_html($wording, $flags)) . '</p>'
+                    . ($flags ? self::flag_hint() : '')
+                    . '<button type="button" class="button button-small ogm-eqa-copy" aria-label="Copy suggested wording">Copy</button>'
+                    . '</div>';
+            }
+            $out .= '</li>';
+        }
+        return $out . '</ul>';
+    }
+
+    /**
+     * The paragraphs to add (2.2.0): where each goes, what it covers, the
+     * draft to copy (when wording is on and it passed the checks), and where
+     * to check its facts. 2.6.0: one flat card — Copy sits in the card's
+     * top line, what the paragraph does is a small caption above the draft,
+     * and the draft's label is for screen readers only.
+     */
+    private static function render_add_list(array $adds) {
+        $out = '<ul class="ogm-eqa-notes ogm-eqa-adds">';
+        foreach ($adds as $a) {
+            $para  = (int)($a['paragraph'] ?? 0);
+            $where = $para > 0 ? 'Add after ¶' . $para : 'Add at the end';
+            $wording = is_string($a['wording'] ?? null) ? trim($a['wording']) : '';
+            $flags = $wording !== '' ? array_values(array_filter((array)($a['flags'] ?? []), 'is_scalar')) : [];
+            $paras = $wording !== '' ? self::wording_html($wording, $flags) : [];
+            $plural = count($paras) > 1;
+            $out .= '<li class="ogm-eqa-note ogm-eqa-add"' . self::no_draft_attr($a) . '>';
+            $out .= '<div class="ogm-eqa-note-head"><span class="ogm-eqa-note-type">' . esc_html($where) . '</span>'
+                . ($para > 0 && !empty($a['excerpt']) ? ' <span class="ogm-eqa-note-where">' . esc_html(self::quoted_excerpt($a['excerpt'])) . '</span>' : '')
+                // data-copy holds the exact text, paragraph break included
+                // (escaped as plain text, like the shown text).
+                . ($wording !== '' ? '<button type="button" class="button button-small ogm-eqa-copy" data-copy="' . htmlspecialchars($wording, ENT_QUOTES, 'UTF-8', true) . '" aria-label="' . ($plural ? 'Copy suggested paragraphs' : 'Copy suggested paragraph') . '">Copy</button>' : '')
+                . '</div>';
+            $out .= '<div class="ogm-eqa-note-text' . ($wording !== '' ? ' ogm-eqa-add-caption' : '') . '">' . esc_html((string)($a['add'] ?? '')) . '</div>';
+            if ($wording !== '') {
+                $out .= '<div class="ogm-eqa-note-wording ogm-eqa-add-draft">'
+                    . '<span class="ogm-eqa-note-wording-label screen-reader-text">' . ($plural ? 'Suggested paragraphs' : 'Suggested paragraph') . '</span>'
+                    . '<div class="ogm-eqa-note-wording-text"><p>' . implode('</p><p>', $paras) . '</p></div>'
+                    . ($flags ? self::flag_hint() : '')
+                    . '</div>';
+            }
+            if (!empty($a['check'])) {
+                $out .= '<div class="ogm-eqa-note-why ogm-eqa-add-check">' . esc_html('Check: ' . $a['check']) . '</div>';
+            }
+            $out .= '</li>';
+        }
+        return $out . '</ul>';
+    }
+
+    /**
+     * Checked wording as HTML, one string per paragraph. Escaped as plain
+     * text — every "&" encoded, unlike esc_html(), which keeps entities — so
+     * what's shown and copied is exactly the text clean_wording() checked.
+     * Blanks (in wording stored before 2.4.0) and $flags numbers (2.2.0)
+     * are cut out before escaping and
+     * marked afterwards, so a label stays inert and an entity's digits are
+     * never marked.
+     */
+    private static function wording_html($wording, array $flags = []) {
+        $flag = [];
+        foreach ($flags as $f) $flag[(string)$f] = true;
+        $esc = function ($t) { return htmlspecialchars($t, ENT_QUOTES, 'UTF-8', true); };
+        $html = [];
+        foreach (preg_split("/\n{2,}/u", (string)$wording) as $para) {
+            $out = '';
+            foreach (preg_split('/(\[TK: [^\[\]]+\])/u', $para, -1, PREG_SPLIT_DELIM_CAPTURE) as $i => $seg) {
+                if ($i % 2) {
+                    $out .= '<mark class="ogm-eqa-blank">' . $esc($seg) . '</mark>';
+                    continue;
+                }
+                if (!$flag) {
+                    $out .= $esc($seg);
+                    continue;
+                }
+                foreach (preg_split('/(\d+(?:[.,]\d+)*)/u', $seg, -1, PREG_SPLIT_DELIM_CAPTURE) as $k => $piece) {
+                    $out .= ($k % 2 && isset($flag[str_replace(',', '', $piece)]))
+                        ? '<mark class="ogm-eqa-flag">' . $esc($piece) . '</mark>'
+                        : $esc($piece);
+                }
+            }
+            $html[] = $out;
+        }
+        return $html;
+    }
+
+    /**
+     * ` data-no-draft="code"` for an item stored without its wording, when
+     * the stored code is a known one (2.3.0); '' otherwise. Invisible: it
+     * tells whoever inspects the box why a draft is missing.
+     */
+    private static function no_draft_attr(array $item) {
+        $code = $item['nodraft'] ?? '';
+        $wording = is_string($item['wording'] ?? null) ? trim($item['wording']) : '';
+        if ($wording !== '' || !is_string($code) || !in_array($code, self::NO_DRAFT_REASONS, true)) return '';
+        return ' data-no-draft="' . $code . '"';
+    }
+
+    /** The line under wording with highlighted numbers (2.2.0). */
+    private static function flag_hint() {
+        return '<p class="description ogm-eqa-flag-hint">Highlighted numbers aren’t in the story — check them before you publish.</p>';
+    }
+
+    /** --------- The check limit --------- */
+
+    /** A post's recorded checks (read fresh: another request may have just added one). */
+    private static function recent_checks($post_id) {
+        wp_cache_delete((int)$post_id, 'post_meta');
+        $list = get_post_meta((int)$post_id, self::META_CHECKS, true);
+        $out  = [];
+        foreach (is_array($list) ? $list : [] as $c) {
+            if (is_array($c) && isset($c['id'], $c['t']) && is_string($c['id'])) $out[] = $c;
+        }
+        return $out;
+    }
+
+    /**
+     * Where a post stands against the limit: ['max', 'used', 'window'
+     * (minutes), 'limited', 'retry_at_gmt', 'retry_at_local', 'retry_in'
+     * (seconds), 'message']. The limit is per post, shared by everyone.
+     * Filter: ogm_eqa_check_limit ($limit, $post_id, $user_id; 0 = none).
+     */
+    private static function limit_state($post_id, $s, $user_id) {
+        $max    = max(0, (int) apply_filters('ogm_eqa_check_limit', (int)($s['check_limit'] ?? 3), (int)$post_id, (int)$user_id));
+        $mins   = max(1, (int)($s['check_window'] ?? 20));
+        $window = $mins * MINUTE_IN_SECONDS;
+        $now    = time();
+
+        $times = [];
+        foreach (self::recent_checks($post_id) as $c) {
+            if ((int)$c['t'] > $now - $window) $times[] = (int)$c['t'];
+        }
+        sort($times);
+        $used = count($times);
+
+        $out = ['max' => $max, 'used' => $used, 'window' => $mins, 'limited' => false, 'retry_at_gmt' => '', 'retry_at_local' => '', 'retry_in' => 0, 'message' => ''];
+        if ($max > 0 && $used >= $max) {
+            // Allowed again once enough checks age out of the window to leave
+            // room for one more (with the limit just lowered, more than one).
+            $retry = $times[$used - $max] + $window;
+            // Shown to the minute, rounded up: "at 2:32" is never before it's allowed.
+            $shown = (int) ceil($retry / 60) * 60;
+            $out['limited']        = true;
+            $out['retry_at_gmt']   = gmdate('Y-m-d H:i:s', $retry);
+            $out['retry_at_local'] = wp_date(wp_date('Y-m-d', $shown) === wp_date('Y-m-d', $now) ? 'g:i a' : 'M j, g:i a', $shown);
+            $out['retry_in']       = max(1, $retry - $now);
+            $out['message']        = sprintf(
+                'This post was checked %s in the last %s. You can check it again at %s.',
+                $used === 1 ? 'once' : $used . ' times',
+                self::window_text($mins),
+                $out['retry_at_local']
+            );
+        }
+        return $out;
+    }
+
+    /** "20 minutes", "1 hour", "24 hours". */
+    private static function window_text($mins) {
+        $mins = (int)$mins;
+        if ($mins >= 60 && $mins % 60 === 0) {
+            $h = intdiv($mins, 60);
+            return $h === 1 ? 'hour' : $h . ' hours';
+        }
+        return $mins === 1 ? 'minute' : $mins . ' minutes';
+    }
+
+    /**
+     * Count a check: append it to the post's list (dropping entries no
+     * longer needed by the limit or by part verification) and return its id.
+     */
+    private static function record_check($post_id, $user_id, array $parts, $s) {
+        $id   = bin2hex(random_bytes(16));
+        $now  = time();
+        $keep = max(self::CHECK_TTL, max(1, (int)($s['check_window'] ?? 20)) * MINUTE_IN_SECONDS);
+        $list = [];
+        foreach (self::recent_checks($post_id) as $c) {
+            if ((int)$c['t'] > $now - $keep) $list[] = $c;
+        }
+        $list[] = ['id' => $id, 't' => $now, 'u' => (int)$user_id, 'parts' => array_values($parts)];
+        update_post_meta((int)$post_id, self::META_CHECKS, array_slice($list, -self::CHECKS_KEPT));
+        return $id;
+    }
+
+    /**
+     * True when $check_id is a recent counted check of this post that
+     * includes $part, and no newer check includes it. Only the newest check
+     * may run a part: with the run-once rule (which remembers one run per
+     * part), an older id could otherwise be replayed in turn with a newer
+     * one, each call passing because the other had just been recorded.
+     */
+    private static function check_allows($post_id, $check_id, $part) {
+        if ($check_id === '') return false;
+        $found = null;
+        foreach (self::recent_checks($post_id) as $c) {
+            if ($found === null) {
+                if (hash_equals((string)$c['id'], $check_id)) $found = $c;
+                continue;
+            }
+            if (in_array($part, (array)($c['parts'] ?? []), true)) return false; // a newer check includes it
+        }
+        return $found !== null && (int)$found['t'] > time() - self::CHECK_TTL && in_array($part, (array)($found['parts'] ?? []), true);
+    }
+
+    /** --------- The check: AJAX --------- */
+
+    /**
+     * Common gate for the box's AJAX actions: nonce, the post, per-post edit
+     * rights, an enabled post type. Ends the request on failure; returns
+     * [$post, $settings].
+     */
+    private static function box_request() {
+        check_ajax_referer('ogm_eqa_check', 'nonce');
+
+        $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
+        $post    = $post_id ? get_post($post_id) : null;
+        if (!$post) {
+            wp_send_json_error(['message' => 'Post not found.'], 404);
+        }
+        if (!current_user_can('edit_post', $post_id)) {
+            wp_send_json_error(['message' => 'You are not allowed to check this post.'], 403);
+        }
+        $s = self::settings();
+        if (!in_array($post->post_type, (array)($s['post_types'] ?? []), true)) {
+            wp_send_json_error(['message' => 'Copydesk isn’t enabled for this post type.'], 403);
+        }
+        return [$post, $s];
+    }
+
+    /** Reasons a check can't run at all (nothing is sent, nothing counted), or null. */
+    private static function check_preflight($post, $s) {
+        $provider = self::active_provider($s);
+        if (self::active_api_key($s) === '') {
+            return new WP_Error('ogm_eqa_no_key', sprintf('Add an %s API key in Copydesk → Settings first.', $provider === 'anthropic' ? 'Anthropic' : 'OpenAI'));
+        }
+        if ((string)$post->post_password !== '') {
+            return new WP_Error('ogm_eqa_password', 'Copydesk doesn’t check password-protected posts.');
+        }
+        if ($post->post_status === 'auto-draft' || (self::clean_title($post->post_title) === '' && self::clean_body($post->post_content, true) === '')) {
+            return new WP_Error('ogm_eqa_empty', 'Save the post first — Copydesk checks the last saved version.');
+        }
+        $budget = (float)($s['monthly_budget_usd'] ?? 0);
+        if ($budget > 0 && self::month_spend_micros() >= (int) round($budget * 1000000)) {
+            return new WP_Error('ogm_eqa_budget', sprintf('The monthly AI budget of $%s has been reached. Raise it in Copydesk → Settings.', number_format($budget, 2)));
+        }
+        return null;
+    }
+
+    /**
+     * What the typo part does for this check: 'reuse' (the stored result is
+     * for this exact text and setup — free), 'attach' (it's already being
+     * checked — wait for that), or 'run'.
+     */
+    private static function typos_decision($post, $s) {
+        $post_id = (int)$post->ID;
+        // Another check's part request still holds the lock (a direct run, or
+        // the inline wait on its job): a part run now would only be refused.
+        if (self::run_in_flight($post_id, 'typos')) return 'attach';
+        $hash    = self::typos_material($post, $s)['hash'];
+        $job     = self::read_job($post_id, self::META_SCAN_JOB);
+        if ($job) {
+            // A job for older text, or another model, is replaced when the part runs.
+            return (hash_equals((string)($job['hash'] ?? ''), $hash) && ($job['model'] ?? '') === self::active_model($s)) ? 'attach' : 'run';
+        }
+        $sig = (string)get_post_meta($post_id, self::META_TYPOS_SIG, true);
+        if ($sig !== '' && hash_equals($sig, self::typos_sig($s, $hash))
+            && (string)get_post_meta($post_id, self::META_ERROR, true) === ''
+            && (string)get_post_meta($post_id, self::META_REPORT, true) !== '') {
+            return 'reuse';
+        }
+        return 'run';
+    }
+
+    /**
+     * What the notes part does: 'off', 'short' (too little to review),
+     * 'attach' (notes for this text are already being written), or 'run'.
+     * Notes are never reused: a second look can differ.
+     */
+    private static function notes_decision($post, $s) {
+        if (empty($s['notes_enabled'])) return 'off';
+        $m = self::notes_material($post);
+        if ($m['chars'] < self::NOTES_MIN_CHARS) return 'short';
+        if (self::run_in_flight((int)$post->ID, 'notes')) return 'attach'; // see typos_decision()
+        $job = self::read_job((int)$post->ID, self::META_NOTES_JOB);
+        if ($job) return hash_equals((string)($job['hash'] ?? ''), $m['hash']) ? 'attach' : 'run';
+        return 'run';
+    }
+
+    /**
+     * AJAX: start a check. Nothing is sent to a provider here: it decides
+     * what each part does, applies the limit, and counts the check if any
+     * part will run. The page then calls each 'run' part with the check id.
+     */
+    public static function ajax_check() {
+        list($post, $s) = self::box_request();
+        $post_id = (int)$post->ID;
+
+        $pf = self::check_preflight($post, $s);
+        if (is_wp_error($pf)) {
+            wp_send_json_error(['message' => $pf->get_error_message()]);
+        }
+
+        self::settle_cut_off_run($post_id, 'typos');
+        self::settle_cut_off_run($post_id, 'notes');
+        $parts    = ['typos' => self::typos_decision($post, $s), 'notes' => self::notes_decision($post, $s)];
+        $messages = [];
+        if ($parts['notes'] === 'short') {
+            $messages['notes'] = 'There isn’t enough here to review yet — save a draft with a few paragraphs first.';
+        }
+        $run = array_keys(array_filter($parts, function ($d) { return $d === 'run'; }));
+
+        // Nothing new to send (a reused result, or parts already running): free, not counted.
+        if (!$run) {
+            wp_send_json_success(['check_id' => '', 'parts' => $parts, 'messages' => $messages, 'state' => self::box_state($post_id, $s)]);
+        }
+
+        $user_id = get_current_user_id();
+        $lim = self::limit_state($post_id, $s, $user_id);
+        if ($lim['limited']) {
+            wp_send_json_error([
+                'limited'        => true,
+                'message'        => $lim['message'],
+                'retry_at_gmt'   => $lim['retry_at_gmt'],
+                'retry_at_local' => $lim['retry_at_local'],
+                'retry_in'       => $lim['retry_in'],
+            ], 429);
+        }
+
+        $check_id = self::record_check($post_id, $user_id, $run, $s);
+        wp_send_json_success(['check_id' => $check_id, 'parts' => $parts, 'messages' => $messages, 'state' => self::box_state($post_id, $s)]);
+    }
+
+    public static function ajax_check_typos() { self::run_part('typos'); }
+    public static function ajax_check_notes() { self::run_part('notes'); }
+
+    /**
+     * AJAX: run one part of a counted check. Each part runs at most once per
+     * check — so calling a part directly can't get around the limit — and
+     * one at a time per post (the lock holds the check id: see
+     * client_check_id()). With OpenAI the request runs as a background job:
+     * started here and waited on briefly; the page's status checks, or the
+     * POLL_HOOK backstop, finish it.
+     */
+    private static function run_part($part) {
+        list($post, $s) = self::box_request();
+        $post_id  = (int)$post->ID;
+        $check_id = self::client_check_id();
+        if (!self::check_allows($post_id, $check_id, $part)) {
+            wp_send_json_error(['message' => 'This check has expired — click Check this post again.'], 409);
+        }
+
+        $wait = self::inline_wait($part);
+        $ttl  = self::part_lock_ttl($part, $s, $wait);
+        $lock = 'ogm_eqa_' . $part . '_lock_' . $post_id;
+        $tok  = self::acquire_post_lock($lock, $ttl, $check_id);
+        if ($tok === '') {
+            wp_send_json_error(['message' => 'This post is already being checked — give it a moment.']);
+        }
+
+        $run_key = $part === 'typos' ? self::META_TYPOS_RUN : self::META_NOTES_RUN;
+        wp_cache_delete($post_id, 'post_meta');
+        $run = get_post_meta($post_id, $run_key, true);
+        if (is_array($run) && ($run['id'] ?? '') === $check_id) {
+            self::release_post_lock($lock, $tok);
+            wp_send_json_error(['message' => 'This check has already run.'], 409);
+        }
+        update_post_meta($post_id, $run_key, ['id' => $check_id, 'done' => false]);
+
+        @set_time_limit($ttl);
+        if ($part === 'typos') {
+            self::run_typos($post_id, get_current_user_id(), $check_id, $wait);
+        } else {
+            self::run_notes($post, $s, $check_id, $wait);
+        }
+        self::release_post_lock($lock, $tok);
+
+        wp_send_json_success(self::part_state($post_id, $part));
+    }
+
+    /**
+     * How long a part's lock lives: past the longest request it can make.
+     * A background start may fall back to a direct request, so it gets the
+     * longer of the two.
+     */
+    private static function part_lock_ttl($part, $s, $wait) {
+        $job    = $part === 'typos' ? 'scan' : 'notes';
+        $direct = self::request_wall_time(self::effort_request_options(self::request_effort($s, $job)['effort'], $job));
+        if (self::use_background(self::active_provider($s), self::active_model($s))) {
+            return max(self::request_wall_time(self::BG_START_OPTS) + $wait + 15, $direct) + 30;
+        }
+        return $direct + 30;
+    }
+
+    /**
+     * Write a post's Editor's Notes for check $check_id (one AI request): an
+     * OpenAI background job when possible, else a direct request.
+     */
+    private static function run_notes($post, $s, $check_id, $wait) {
+        $post_id = (int)$post->ID;
+        $req = self::notes_request($post, $s);
+        if (is_wp_error($req)) {
+            self::notes_fail($post_id, $check_id, $req->get_error_message());
+            return;
+        }
+        $req['check_id'] = (string)$check_id;
+
+        if (self::use_background($req['provider'], $req['model'])) {
+            $running = self::read_job($post_id, self::META_NOTES_JOB);
+            if ($running && hash_equals((string)($running['hash'] ?? ''), $req['m']['hash'])) {
+                // Notes for this version are already being written: wait on that.
+                self::mark_run_done($post_id, self::META_NOTES_RUN, (string)$check_id);
+                if (self::advance_notes_job($post_id, $wait)['state'] === 'pending') self::schedule_job_poll($post_id);
+                return;
+            }
+            if ($running && self::claim_job($post_id, self::META_NOTES_JOB, $running['id'])) {
+                // Notes for an older version: stop them (what they used is still billed).
+                $u = self::openai_cancel($req['api_key'], $running['id']);
+                if ($u['input_tokens'] || $u['output_tokens']) {
+                    self::record_cost('openai', (string)$running['model'], $post_id, $u['input_tokens'], $u['output_tokens'], 'notes');
+                }
+                self::log_request($post_id, self::META_NOTES_JOB, $running, new WP_Error('ogm_eqa_replaced', '', $u));
+                self::mark_run_done($post_id, self::META_NOTES_RUN, (string)($running['check_id'] ?? ''));
+            }
+
+            $started = self::start_notes_job($post, $req);
+            if ($started === true) {
+                if (self::advance_notes_job($post_id, $wait)['state'] === 'pending') self::schedule_job_poll($post_id);
+                return;
+            }
+            if ($started->get_error_code() !== 'ogm_eqa_no_background') {
+                self::notes_fail($post_id, $check_id, $started->get_error_message());
+                return;
+            }
+            // This model or account can't run in the background: a direct request.
+        }
+
+        self::generate_editor_notes($post, $s, $req);
+    }
+
+    /**
+     * AJAX: where the check stands. Checks on any running job once and
+     * returns the whole box state. No new AI request — except that a job
+     * OpenAI never started is sent again directly (2.6.3, rescue_job()).
+     */
+    public static function ajax_check_status() {
+        list($post, $s) = self::box_request();
+        $post_id = (int)$post->ID;
+        self::$resent = false;
+        $typos   = self::advance_scan_job($post_id, 0, true);
+        $notes   = self::advance_notes_job($post_id, 0, true);
+        if ($typos === 'pending' || $notes['state'] === 'pending') {
+            self::schedule_job_poll($post_id);
+        }
+        wp_send_json_success(self::box_state($post_id, $s));
+    }
+
+    /**
+     * AJAX: the host killed a part's request (the browser got a 502), so PHP
+     * never released its lock. Release it — only with the check id that same
+     * browser sent along, so no one else's lock is touched.
+     */
+    public static function ajax_release_lock() {
+        $kind = isset($_POST['kind']) ? sanitize_key(wp_unslash($_POST['kind'])) : '';
+        if ($kind !== 'typos' && $kind !== 'notes') {
+            wp_send_json_error(['message' => 'Unknown lock.'], 400);
+        }
+        check_ajax_referer('ogm_eqa_check', 'nonce');
+
+        $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
+        if (!$post_id || !current_user_can('edit_post', $post_id)) {
+            wp_send_json_error(['message' => 'Not allowed.'], 403);
+        }
+        self::release_post_lock('ogm_eqa_' . $kind . '_lock_' . $post_id, self::client_check_id());
+        wp_send_json_success();
     }
 
     /** Format micro-USD as a compact dollar string. */
@@ -1677,241 +4719,6 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         return '$' . number_format($v, 6);
     }
 
-    /** --------- Posts list table column --------- */
-
-    public static function register_list_table_column() {
-        $s = self::settings();
-        $post_types = (array)($s['post_types'] ?? ['post']);
-
-        foreach ($post_types as $pt) {
-            add_filter("manage_{$pt}_posts_columns", [__CLASS__, 'add_posts_list_column'], 20);
-            add_action("manage_{$pt}_posts_custom_column", [__CLASS__, 'render_posts_list_column'], 10, 2);
-            add_filter("manage_edit-{$pt}_sortable_columns", [__CLASS__, 'sortable_posts_list_column']);
-        }
-
-        add_action('pre_get_posts', [__CLASS__, 'handle_posts_list_sorting']);
-    }
-
-    public static function add_posts_list_column($columns) {
-        $new = [];
-        foreach ($columns as $key => $label) {
-            $new[$key] = $label;
-            if ($key === 'title') {
-                $new['ogm_eqa'] = 'Issues';
-            }
-        }
-        if (!isset($new['ogm_eqa'])) {
-            $new['ogm_eqa'] = 'Issues';
-        }
-        return $new;
-    }
-
-    public static function render_posts_list_column($column, $post_id) {
-        if ($column !== 'ogm_eqa') return;
-
-        $issues = (int)get_post_meta($post_id, self::META_ISSUE_COUNT, true);
-        $last   = (string)get_post_meta($post_id, self::META_LAST_SCANNED_GM, true);
-        $err    = (string)get_post_meta($post_id, self::META_ERROR, true);
-
-        if (!$last && !$err) {
-            echo '—';
-            return;
-        }
-
-        if ($err) {
-            echo '<span class="ogm-eqa-badge ogm-eqa-badge-bad" title="'.esc_attr($err).'">!</span>';
-            echo '<div style="margin-top:6px;"><button type="button" class="button button-small ogm-eqa-rescan" data-post-id="'.esc_attr($post_id).'" data-context="postslist" data-scanned="'.esc_attr($last).'">Rescan</button> <button type="button" class="button-link ogm-eqa-clear-error" data-post-id="'.esc_attr($post_id).'" data-context="postslist">Dismiss</button></div>';
-            echo '<div class="ogm-eqa-rescan-status" style="margin-top:6px;"></div>';
-            return;
-        }
-
-        if ($issues > 0) {
-            echo '<span class="ogm-eqa-badge ogm-eqa-badge-bad" title="Issues found">'.wp_kses_post($issues).'</span>';
-        } else {
-            echo '<span class="ogm-eqa-badge ogm-eqa-badge-good" title="No obvious typos">0</span>';
-        }
-
-        echo '<div style="margin-top:6px;">';
-        echo '<button type="button" class="button button-small ogm-eqa-rescan" data-post-id="'.esc_attr($post_id).'" data-context="postslist" data-scanned="'.esc_attr($last).'">Rescan</button>';
-        echo '</div>';
-        echo '<div class="ogm-eqa-rescan-status" style="margin-top:6px;"></div>';
-    }
-
-    public static function sortable_posts_list_column($columns) {
-        $columns['ogm_eqa'] = 'ogm_eqa';
-        return $columns;
-    }
-
-    public static function handle_posts_list_sorting($query) {
-        if (!is_admin() || !$query->is_main_query()) return;
-
-        $orderby = $query->get('orderby');
-        if ($orderby !== 'ogm_eqa') return;
-
-        $query->set('meta_key', self::META_ISSUE_COUNT);
-        $query->set('orderby', 'meta_value_num');
-        $query->set('order', ($query->get('order') === 'ASC') ? 'ASC' : 'DESC');
-    }
-
-    /** --------- AJAX rescan --------- */
-
-    public static function ajax_rescan() {
-        if (!current_user_can('edit_others_posts')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
-
-        check_ajax_referer('ogm_eqa_rescan', 'nonce');
-
-        $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
-        if (!$post_id) {
-            wp_send_json_error(['message' => 'Missing post_id.'], 400);
-        }
-
-        $post = get_post($post_id);
-        if (!$post) {
-            wp_send_json_error(['message' => 'Post not found.'], 404);
-        }
-
-        // Per-post authorization: the broad cap above isn't enough — require
-        // edit rights on THIS specific post before sending it to the provider.
-        if (!current_user_can('edit_post', $post_id)) {
-            wp_send_json_error(['message' => 'You are not allowed to scan this post.'], 403);
-        }
-
-        // Run the scan inline (not via cron) so the result is ready immediately —
-        // Live Rescan can't rely on WP-Cron firing within the browser's wait.
-        @set_time_limit(120);
-        self::scan_post_job($post_id, get_current_user_id(), 1);
-
-        wp_send_json_success(self::scan_status_payload($post_id));
-    }
-
-    /**
-     * Poll endpoint for Live Rescan (fallback path). Reads the post's current
-     * scan state from the DB and returns it as JSON — NO AI call.
-     */
-    public static function ajax_scan_status() {
-        if (!current_user_can('edit_others_posts')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
-        check_ajax_referer('ogm_eqa_scan_status', 'nonce');
-
-        $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
-        if (!$post_id || !get_post($post_id)) {
-            wp_send_json_error(['message' => 'Post not found.'], 404);
-        }
-        if (!current_user_can('edit_post', $post_id)) {
-            wp_send_json_error(['message' => 'Not allowed.'], 403);
-        }
-
-        wp_send_json_success(self::scan_status_payload($post_id));
-    }
-
-    /**
-     * Remove a post's stored error alert (and its error timestamp). Legacy
-     * cleanup: versions < 1.13.0 stamped META_LAST_SCANNED_GM at failure time,
-     * so a never-successfully-scanned post can carry a timestamp without a
-     * report — clear that too, returning the state honestly to "Not scanned"
-     * rather than a false green "Clean".
-     */
-    private static function clear_error_meta($post_id) {
-        delete_post_meta($post_id, self::META_ERROR);
-        delete_post_meta($post_id, self::META_ERROR_GMT);
-        if ((string)get_post_meta($post_id, self::META_REPORT, true) === '') {
-            delete_post_meta($post_id, self::META_LAST_SCANNED_GM);
-        }
-    }
-
-    /**
-     * AJAX: dismiss one post's error alert (no AI call; metadata only).
-     * Per-post action, so per-post rights are the gate — an Author may dismiss
-     * an alert on their own post (the button only renders where they can edit).
-     */
-    public static function ajax_clear_error() {
-        check_ajax_referer('ogm_eqa_clear_error', 'nonce');
-
-        $post_id = isset($_POST['post_id']) ? absint($_POST['post_id']) : 0;
-        if (!$post_id || !get_post($post_id)) {
-            wp_send_json_error(['message' => 'Post not found.'], 404);
-        }
-        if (!current_user_can('edit_post', $post_id)) {
-            wp_send_json_error(['message' => 'Not allowed.'], 403);
-        }
-
-        self::clear_error_meta($post_id);
-
-        wp_send_json_success(self::scan_status_payload($post_id));
-    }
-
-    /**
-     * AJAX: dismiss error alerts in bulk (e.g. after a credits outage).
-     * Processes a bounded batch per request — the JS repeats while `remaining`
-     * is > 0 — so a huge backlog can't blow past max_execution_time. Only
-     * posts the current user can edit are touched (mirrors the per-post gate).
-     */
-    public static function ajax_clear_all_errors() {
-        if (!current_user_can('edit_others_posts')) {
-            wp_send_json_error(['message' => 'Insufficient permissions.'], 403);
-        }
-        check_ajax_referer('ogm_eqa_clear_all_errors', 'nonce');
-
-        @set_time_limit(60);
-        global $wpdb;
-        $batch = 500;
-        $ids = $wpdb->get_col($wpdb->prepare(
-            "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s LIMIT %d",
-            self::META_ERROR,
-            $batch
-        ));
-
-        $cleared = 0;
-        $skipped = 0;
-        foreach ((array)$ids as $pid) {
-            if (!current_user_can('edit_post', (int)$pid)) { $skipped++; continue; }
-            self::clear_error_meta((int)$pid);
-            $cleared++;
-        }
-
-        // How many alerts remain that this user could still clear next round.
-        $remaining = 0;
-        if (count($ids) === $batch || $skipped > 0) {
-            $left = $wpdb->get_col($wpdb->prepare(
-                "SELECT DISTINCT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s LIMIT %d",
-                self::META_ERROR,
-                $batch
-            ));
-            foreach ((array)$left as $pid) {
-                if (current_user_can('edit_post', (int)$pid)) { $remaining++; }
-            }
-        }
-
-        wp_send_json_success(['cleared' => $cleared, 'skipped' => $skipped, 'remaining' => $remaining]);
-    }
-
-    /** The post's current scan state as a plain array (shared by rescan + poll). */
-    private static function scan_status_payload($post_id) {
-        $scanned = (string)get_post_meta($post_id, self::META_LAST_SCANNED_GM, true);
-        $err     = (string)get_post_meta($post_id, self::META_ERROR, true);
-        $issues  = (int)get_post_meta($post_id, self::META_ISSUE_COUNT, true);
-        $costm   = get_post_meta($post_id, self::META_COST, true);
-
-        if ((string)get_post_field('post_password', $post_id) !== '') {
-            $status = 'skipped';
-        } else {
-            $status = $err !== '' ? 'error' : ($scanned === '' ? 'none' : ($issues > 0 ? 'issues' : 'clean'));
-        }
-
-        return [
-            'scanned_gmt'   => $scanned,
-            'scanned_local' => $scanned ? get_date_from_gmt($scanned, 'Y-m-d H:i:s') : '',
-            'status'        => $status,
-            'issues'        => $issues,
-            'error'         => $err,
-            'cost'          => ($costm !== '' && $costm !== null) ? self::format_usd((int)$costm) : '',
-            'report_html'   => self::render_report_html($post_id),
-        ];
-    }
-
     /** --------- Model list (dropdown + refresh) --------- */
 
     /** Seed model list for a provider (shown before any refresh). */
@@ -1919,13 +4726,22 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         return $provider === 'anthropic' ? self::SEED_MODELS_ANTHROPIC : self::SEED_MODELS_OPENAI;
     }
 
-    /** Cached model entry for a provider: ['ids'=>string[], 'updated'=>int]. */
+    /**
+     * Cached model entry for a provider: ['ids'=>string[], 'updated'=>int,
+     * 'effort'=>[lowercase id => string[] levels]] — 'effort' holds live
+     * capability data when the provider's model list included it.
+     */
     private static function models_cache($provider) {
         $all = get_option(self::OPT_MODELS, []);
         $entry = (is_array($all) && isset($all[$provider]) && is_array($all[$provider])) ? $all[$provider] : [];
+        // A list fetched by an older version was ranked and filtered by older
+        // rules (e.g. 1.15 kept "-pro"/codex models and ranked no GPT-6 model):
+        // ignore it, so the current seed list shows until the next refresh.
+        if ((int)($entry['v'] ?? 0) < self::MODELS_CACHE_VERSION) $entry = [];
         return [
             'ids'     => (isset($entry['ids']) && is_array($entry['ids'])) ? array_values(array_filter(array_map('strval', $entry['ids']))) : [],
             'updated' => isset($entry['updated']) ? (int)$entry['updated'] : 0,
+            'effort'  => (isset($entry['effort']) && is_array($entry['effort'])) ? $entry['effort'] : [],
         ];
     }
 
@@ -1973,9 +4789,10 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         $s = self::settings();
 
         try {
+            $live = [];
             if ($provider === 'anthropic') {
                 $api_key = trim((string)($s['anthropic_api_key'] ?? ''));
-                $models  = self::rank_anthropic_models(self::fetch_anthropic_models($api_key));
+                $models  = self::rank_anthropic_models(self::fetch_anthropic_models($api_key, $live));
             } else {
                 $api_key = trim((string)($s['openai_api_key'] ?? ''));
                 $models  = self::rank_openai_models(self::fetch_openai_models($api_key));
@@ -1986,17 +4803,26 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
 
             $all = get_option(self::OPT_MODELS, []);
             if (!is_array($all)) $all = [];
-            $all[$provider] = ['ids' => $models, 'updated' => time()];
+            $all[$provider] = ['ids' => $models, 'updated' => time(), 'effort' => $live, 'v' => self::MODELS_CACHE_VERSION];
             update_option(self::OPT_MODELS, $all);
         } catch (\Throwable $e) {
             error_log("Copydesk model refresh failed ($provider): " . $e->getMessage());
             wp_send_json_error(['message' => mb_substr(trim(wp_strip_all_tags($e->getMessage())), 0, 200)]);
         }
 
+        // Effort levels for every listed model, so the effort dropdown can
+        // follow the model dropdown without another request.
+        $effort = [];
+        foreach ($models as $id) {
+            $effort[$id] = self::effort_levels($provider, $id);
+        }
+
         wp_send_json_success([
-            'models'  => array_values($models),
-            'count'   => count($models),
-            'message' => sprintf('Refreshed — %d models.', count($models)),
+            'models'      => array_values($models),
+            'effort'      => $effort,
+            'recommended' => self::RECOMMENDED_MODELS[$provider],
+            'count'       => count($models),
+            'message'     => sprintf('Refreshed — %d models.', count($models)),
         ]);
     }
 
@@ -2029,11 +4855,15 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         }
 
         // Allowlist chat/Responses-capable families; blocklist non-text and
-        // deprecated lines (embeddings, audio, image, fine-tunes, etc.).
+        // deprecated lines (embeddings, audio, image, fine-tunes, etc.), plus
+        // models that don't fit a background typo scan: coding/agent/research
+        // variants, ChatGPT aliases, and "-pro" models (minutes per request,
+        // many times the price).
         $blocklist = [
             'embedding', 'audio', 'tts', 'whisper', 'image', 'moderation',
             'realtime', 'transcribe', 'instruct', 'davinci', 'curie',
             'babbage', 'ada', 'search', 'similarity', 'edit', '-ft-', ':ft-',
+            'codex', 'deep-research', 'computer-use', 'chat-latest', 'chatgpt-', '-pro',
         ];
 
         $ids = [];
@@ -2041,9 +4871,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             if (empty($m['id'])) continue;
             $id = (string) $m['id'];
 
-            $is_chat = preg_match('/^o\d/i', $id)
-                || strpos($id, 'gpt-') === 0
-                || strpos($id, 'chatgpt-') === 0;
+            $is_chat = preg_match('/^o\d/i', $id) || strpos($id, 'gpt-') === 0;
             if (!$is_chat) continue;
 
             $skip = false;
@@ -2056,32 +4884,28 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
     }
 
     /**
-     * Sort OpenAI chat-model IDs most-capable → least, collapse near-duplicate
-     * snapshots to the canonical family head, and cap the list.
+     * Sort OpenAI chat-model IDs newest/most-capable → least, collapse
+     * near-duplicate snapshots to the canonical family head, and cap the list
+     * (keeping the recommended model and the low-cost tier — see cap_models()).
      *
      * @param string[] $ids
      * @return string[]
      */
     private static function rank_openai_models(array $ids) {
+        // Generation first (gpt-6.1 > gpt-6 > gpt-5.6 …), then tier within it.
         $score_for = function ($id) {
             $id = strtolower($id);
-            if (preg_match('/^o4(?!-mini)/', $id)) return 105;
-            if (preg_match('/^o3(?!-mini)/', $id)) return 100;
-            if (preg_match('/^o1(?!-mini)/', $id)) return 90;
-            if (preg_match('/^o4-mini/', $id))     return 72;
-            if (preg_match('/^o3-mini/', $id))     return 70;
-            if (preg_match('/^o1-mini/', $id))     return 65;
-            if (strpos($id, 'gpt-5')       === 0) return 95;
-            if (strpos($id, 'gpt-4.5')     === 0) return 85;
-            if (strpos($id, 'gpt-4.1-mini')=== 0) return 58;
-            if (strpos($id, 'gpt-4.1')     === 0) return 82;
-            if (strpos($id, 'gpt-4o-mini') === 0) return 55;
-            if (strpos($id, 'gpt-4o')      === 0) return 80;
-            if (strpos($id, 'gpt-4-turbo') === 0) return 75;
-            if (strpos($id, 'gpt-4')       === 0) return 60;
-            if (strpos($id, 'gpt-3.5')     === 0) return 40;
-            if (strpos($id, 'chatgpt-')    === 0) return 50;
-            return 30;
+            $tier = 35; // base model
+            foreach (['astra' => 50, '-sol' => 40, '-terra' => 30, '-mini' => 15, '-luna' => 12, '-nano' => 5] as $k => $v) {
+                if (strpos($id, $k) !== false) { $tier = $v; break; }
+            }
+            if (preg_match('/^gpt-(\d+)(?:\.(\d+))?(o)?/', $id, $m)) {
+                return (int)$m[1] * 10000 + (isset($m[2]) && $m[2] !== '' ? min(99, (int)$m[2]) * 100 : 0) + (!empty($m[3]) ? 50 : 0) + $tier;
+            }
+            if (preg_match('/^o(\d)/', $id, $m)) {
+                return 40000 + (int)$m[1] * 100 + $tier; // o3 ≈ gpt-4.3, o4-mini ≈ gpt-4.4
+            }
+            return 0;
         };
 
         $variant_penalty = function ($id) {
@@ -2112,9 +4936,35 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
             if (isset($seen[$fam])) continue;
             $seen[$fam] = true;
             $out[] = $row['id'];
-            if (count($out) >= 12) break;
         }
-        return $out;
+        return self::cap_models($out, 'openai');
+    }
+
+    /**
+     * Cap a ranked model list at 12 without losing the models this plugin is
+     * best on: the recommended model and the newest low-cost ones (luna /
+     * mini / nano / haiku) always make the cut — otherwise a long list of
+     * flagship models pushes them off the end. Keeps the ranked order.
+     *
+     * @param string[] $ranked
+     * @return string[]
+     */
+    private static function cap_models(array $ranked, $provider, $cap = 12) {
+        $cheap_re = ($provider === 'anthropic') ? '/haiku/i' : '/-(?:luna|mini|nano)(?:-|$)/i';
+        $keep = [];
+        $rec  = self::RECOMMENDED_MODELS[$provider];
+        foreach ($ranked as $id) {
+            if ($id === $rec || strpos($id, $rec . '-') === 0) { $keep[$id] = true; break; }
+        }
+        foreach ($ranked as $id) {
+            if (count($keep) >= 4) break;
+            if (preg_match($cheap_re, $id)) $keep[$id] = true;
+        }
+        foreach ($ranked as $id) {
+            if (count($keep) >= $cap) break;
+            $keep[$id] = true;
+        }
+        return array_values(array_filter($ranked, function ($id) use ($keep) { return isset($keep[$id]); }));
     }
 
     /**
@@ -2123,7 +4973,8 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
      * @return string[]
      * @throws \RuntimeException on missing key / transport / HTTP error.
      */
-    private static function fetch_anthropic_models($api_key) {
+    private static function fetch_anthropic_models($api_key, &$effort = null) {
+        $effort = [];
         if ($api_key === '') {
             throw new \RuntimeException('Anthropic API key not configured. Save the key first, then refresh.');
         }
@@ -2152,6 +5003,18 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         foreach ($data['data'] as $m) {
             if (!empty($m['id']) && strpos((string)$m['id'], 'claude-') === 0) {
                 $ids[] = (string) $m['id'];
+                // Live effort support, when the response carries capabilities:
+                // {"effort": {"supported": bool, "low": {"supported": bool}, …}}.
+                $cap = $m['capabilities']['effort'] ?? null;
+                if (is_array($cap) && array_key_exists('supported', $cap)) {
+                    $lv = [];
+                    if (!empty($cap['supported'])) {
+                        foreach (self::EFFORT_LEVELS as $l) {
+                            if (!empty($cap[$l]['supported'])) $lv[] = $l;
+                        }
+                    }
+                    if ($lv || empty($cap['supported'])) $effort[strtolower((string)$m['id'])] = $lv;
+                }
             }
         }
         return $ids;
@@ -2165,7 +5028,7 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
      * @return string[]
      */
     private static function rank_anthropic_models(array $ids) {
-        $family_score = ['opus' => 30, 'sonnet' => 20, 'haiku' => 10];
+        $family_score = ['fable' => 40, 'mythos' => 40, 'opus' => 30, 'sonnet' => 20, 'haiku' => 10];
 
         $scored = [];
         foreach ($ids as $id) {
@@ -2183,134 +5046,8 @@ private static function call_anthropic_for_typos($text, $api_key, $model, $max_o
         $out = [];
         foreach ($scored as $row) {
             if (!in_array($row['id'], $out, true)) $out[] = $row['id'];
-            if (count($out) >= 12) break;
         }
-        return $out;
-    }
-}
-
-/** --------- List Table (Copydesk Reports page) --------- */
-if (is_admin() && !class_exists('WP_List_Table')) {
-    require_once ABSPATH . 'wp-admin/includes/class-wp-list-table.php';
-}
-
-if (is_admin()) {
-    class OGM_EQA_List_Table extends WP_List_Table {
-        private $status = 'future';
-
-        public function __construct() {
-            parent::__construct([
-                'singular' => 'post',
-                'plural'   => 'posts',
-                'ajax'     => false,
-            ]);
-
-            $this->status = isset($_GET['eqa_status']) ? sanitize_key((string)$_GET['eqa_status']) : 'any';
-            if (!in_array($this->status, ['any','future','pending','draft','publish'], true)) {
-                $this->status = 'any';
-            }
-        }
-
-        public function get_views() {
-            $base = admin_url('admin.php?page=ogm-editorial-qa');
-            $views = [];
-            $statuses = [
-                'any'     => 'All',
-                'future'  => 'Scheduled',
-                'pending' => 'Pending',
-                'draft'   => 'Drafts',
-                'publish' => 'Published',
-            ];
-            foreach ($statuses as $k => $label) {
-                $url = add_query_arg(['eqa_status' => $k], $base);
-                $class = ($this->status === $k) ? ' class="current"' : '';
-                $views[$k] = '<a href="'.esc_url($url).'"'.$class.'>'.esc_html($label).'</a>';
-            }
-            return $views;
-        }
-
-        public function get_columns() {
-            return [
-                'title'    => 'Title',
-                'status'   => 'Status',
-                'schedule' => 'Date',
-                'issues'   => 'Issues',
-                'scanned'  => 'Last scan',
-                'actions'  => 'Actions',
-            ];
-        }
-
-        public function prepare_items() {
-            $per_page = 20;
-            $paged = max(1, (int)($this->get_pagenum()));
-            $search = isset($_GET['s']) ? sanitize_text_field((string)$_GET['s']) : '';
-
-            $args = [
-                'post_type'      => 'any',
-                // "All" includes every non-internal status, so posts scanned in
-                // Private or custom workflow statuses (both scannable via the
-                // trigger settings) aren't invisible here.
-                'post_status'    => $this->status === 'any' ? array_keys(get_post_stati(['internal' => false])) : [$this->status],
-                'posts_per_page' => $per_page,
-                'paged'          => $paged,
-                's'              => $search,
-                'orderby'        => 'date',
-                'order'          => ($this->status === 'future') ? 'ASC' : 'DESC',
-                'fields'         => 'all',
-            ];
-
-            $q = new WP_Query($args);
-
-            $this->items = $q->posts;
-
-            $this->set_pagination_args([
-                'total_items' => (int)$q->found_posts,
-                'per_page'    => $per_page,
-                'total_pages' => (int)$q->max_num_pages,
-            ]);
-            
-            $this->_column_headers = [$this->get_columns(), [], []];
-        }
-
-        public function column_default($item, $column_name) {
-            if (!($item instanceof WP_Post)) return '';
-
-            switch ($column_name) {
-                case 'title':
-                    $edit = get_edit_post_link($item->ID);
-                    return '<a href="'.esc_url($edit).'"><strong>'.esc_html(get_the_title($item)).'</strong></a>';
-
-                case 'status':
-                    return esc_html($item->post_status);
-
-                case 'schedule':
-                    $d = $item->post_date ? mysql2date('Y-m-d H:i', $item->post_date, false) : '';
-                    return esc_html($d);
-
-                case 'issues':
-                    $issues = (int)get_post_meta($item->ID, OGM_Editorial_QA::META_ISSUE_COUNT, true);
-                    if ($issues > 0) {
-                        return '<span class="ogm-eqa-badge ogm-eqa-badge-bad">'.esc_html($issues).'</span>';
-                    }
-                    $last = (string)get_post_meta($item->ID, OGM_Editorial_QA::META_LAST_SCANNED_GM, true);
-                    if (!$last) return '—';
-                    return '<span class="ogm-eqa-badge ogm-eqa-badge-good">0</span>';
-
-                case 'scanned':
-                    $last = (string)get_post_meta($item->ID, OGM_Editorial_QA::META_LAST_SCANNED_GM, true);
-                    if (!$last) return '—';
-                    // Show in the site's configured timezone, matching the meta box.
-                    return '<code>'.esc_html(get_date_from_gmt($last, 'Y-m-d H:i')).'</code>';
-
-                case 'actions':
-                    $scanned = (string)get_post_meta($item->ID, OGM_Editorial_QA::META_LAST_SCANNED_GM, true);
-                    $btn = '<button type="button" class="button ogm-eqa-rescan" data-post-id="'.esc_attr($item->ID).'" data-context="table" data-scanned="'.esc_attr($scanned).'">Rescan</button>';
-                    $view = '<a class="button" href="'.esc_url(get_edit_post_link($item->ID)).'">View</a>';
-                    return $btn . ' ' . $view . '<div class="ogm-eqa-rescan-status" style="margin-top:6px;"></div>';
-            }
-
-            return '';
-        }
+        return self::cap_models($out, 'anthropic');
     }
 }
 

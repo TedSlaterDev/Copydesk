@@ -1,8 +1,8 @@
 /* ==========================================================================
-   Editorial QA — admin styles (Orchard Grove Media design system)
+   Copydesk — admin styles (Orchard Grove Media design system)
    ========================================================================== */
 
-/* ---------- Badges (list table, Posts column, meta box) ---------- */
+/* ---------- Badges (the Copydesk box, Settings) ---------- */
 .ogm-eqa-badge {
 	display: inline-block;
 	min-width: 22px;
@@ -16,22 +16,7 @@
 .ogm-eqa-badge-good { background: #e7f7ed; color: #146c2e; border: 1px solid #b7e3c6; }
 .ogm-eqa-badge-bad  { background: #fde8e8; color: #b32d2e; border: 1px solid #f5b5b5; }
 
-/* Transient state shown while a Live Rescan is in flight */
-.ogm-eqa-badge-scanning {
-	display: inline-block;
-	min-width: 22px;
-	padding: 2px 9px;
-	border-radius: 999px;
-	font-weight: 600;
-	font-size: 12px;
-	line-height: 18px;
-	text-align: center;
-	background: #f6f7f7;
-	color: #646970;
-	border: 1px solid #e2e2e4;
-}
-
-/* ---------- Branded screen header (Reports + Settings) ---------- */
+/* ---------- Branded screen header (Settings + Costs) ---------- */
 .ogm-eqa-screen { max-width: 1120px; }
 
 .ogm-eqa-header {
@@ -110,9 +95,12 @@
 	background: #fff;
 	border-bottom-color: #5b8c3e;
 }
-.ogm-eqa-tab:focus {
-	outline: none;
-	box-shadow: 0 0 0 2px rgba(91, 140, 62, .35);
+/* A solid ring, 3:1 or better on white and on the admin grey (2.1.1). The
+   transparent outline keeps a ring in Windows High Contrast mode. */
+.ogm-eqa-tab:focus { outline: none; box-shadow: none; }
+.ogm-eqa-tab:focus-visible {
+	outline: 2px solid transparent;
+	box-shadow: 0 0 0 2px #2c4f22;
 }
 
 /* ---------- Layout + cards ---------- */
@@ -191,8 +179,10 @@
 	background: #4b7a3f;
 	border-color: #2c4f22;
 }
+/* Focus differs from hover: a solid dark ring (2.1.1). */
 .ogm-eqa-screen .button-primary:focus {
-	box-shadow: 0 0 0 1px #fff, 0 0 0 3px rgba(91, 140, 62, .5);
+	outline: 2px solid transparent;
+	box-shadow: 0 0 0 1px #fff, 0 0 0 3px #2c4f22;
 }
 
 /* Provider "Refresh models" button sits next to the dropdown */
@@ -253,7 +243,7 @@
 
 .ogm-eqa-aside-foot {
 	margin: 1rem 0 0;
-	color: #8c8f94;
+	color: #646970;
 	font-size: .8rem;
 	line-height: 1.6;
 }
@@ -263,65 +253,165 @@
 	.ogm-eqa-sidebar { flex-basis: auto; width: 100%; }
 }
 
-/* ---------- Meta box ---------- */
-.ogm-eqa-metabox .ogm-eqa-badge { font-size: 12px; }
-.ogm-eqa-metabox .description { color: #646970; }
-.ogm-eqa-metabox .ogm-eqa-disclaimer {
-	display: flex;
-	align-items: flex-start;
-	gap: .45rem;
-	margin: .7rem 0;
-	padding: .5rem .65rem;
+/* ---------- The Copydesk box (post editor) ----------
+   2.6.0: quieter. One status pill beside each section title, plain grey
+   reminder lines instead of boxes, fixes as wrong → right, and flat cards
+   for the paragraphs to paste. Grey text is #646970 or darker (AA). */
+.ogm-eqa-box .description { color: #646970; }
+.ogm-eqa-box .ogm-eqa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin: .2rem 0 .35rem; }
+.ogm-eqa-box .ogm-eqa-actions .spinner { float: none; margin: 0 0 0 4px; }
+.ogm-eqa-box .ogm-eqa-actions .ogm-eqa-hint { margin: 0 0 0 .2rem; font-size: 12px; line-height: 1.4; }
+.ogm-eqa-box .ogm-eqa-status { margin: .3rem 0; color: #50575e; line-height: 1.45; }
+.ogm-eqa-box .ogm-eqa-status:empty { display: none; }
+.ogm-eqa-box .ogm-eqa-status.is-error,
+.ogm-eqa-box .ogm-eqa-section-status.is-error { color: #b32d2e; font-style: normal; }
+.ogm-eqa-box .ogm-eqa-limit,
+.ogm-eqa-box .ogm-eqa-stale {
+	margin: .4rem 0 .6rem;
+	padding: .45rem .6rem;
 	line-height: 1.45;
-	color: #4a5560;
-	background: #f0f6fc;
-	border: 1px solid #cfe2f3;
+	color: #6b4e00;
+	background: #fcf9e8;
+	border: 1px solid #f0e2a8;
 	border-radius: 8px;
 }
-.ogm-eqa-metabox .ogm-eqa-disclaimer::before {
-	content: "\f348"; /* dashicons-info */
-	font-family: dashicons;
-	font-size: 16px;
-	line-height: 1.45;
-	color: #6f9bc7;
-	flex: 0 0 auto;
-}
-ol.ogm-eqa-list { margin-left: 1.3em; }
-ol.ogm-eqa-list li {
-	padding: .15rem 0;
-	line-height: 1.4;
-}
-ol.ogm-eqa-list li::marker {
-	font-weight: bold;
-	color: #b32d2e;
-	font-size: 1.1em;
-}
-ol.ogm-eqa-list span { color: #777; }
-.ogm-eqa-report { color: #146c2e; font-weight: 600; }
-.ogm-eqa-rescan-status { color: #646970; font-style: italic; }
+.ogm-eqa-box .ogm-eqa-limit[hidden] { display: none; }
 
-/* Amber inline notice (OGM house style) — e.g. the stale-error-alerts cleanup */
-.ogm-eqa-inline-notice {
-	margin: 0 0 1rem;
-	padding: .7rem .9rem;
-	font-size: .9rem;
-	color: #5b4d10;
-	background: #fcf9e8;
-	border: 1px solid #f0e6a6;
-	border-left: 4px solid #dba617;
+.ogm-eqa-box .ogm-eqa-section { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid #f0f0f1; }
+.ogm-eqa-box .ogm-eqa-section-title { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .45rem; margin: 0 0 .55rem; padding: 0; font-size: 13px; font-weight: 600; line-height: 1.4; color: #1d2327; }
+.ogm-eqa-box .ogm-eqa-section-badge:empty { display: none; }
+/* The block editor capitalizes meta-box headings; the pill keeps its own case. */
+.ogm-eqa-box .ogm-eqa-section-title .ogm-eqa-badge { padding: 0 8px; font-size: 11px; line-height: 18px; text-transform: none; letter-spacing: normal; border: 0; }
+.ogm-eqa-box .ogm-eqa-section-status { margin: 0 0 .45rem; color: #50575e; font-style: italic; line-height: 1.45; }
+.ogm-eqa-box .ogm-eqa-section-status:empty { display: none; }
+/* The previous result stays visible, dimmed, while its part runs again. */
+.ogm-eqa-box .ogm-eqa-section.is-running .ogm-eqa-section-body { opacity: .65; }
+.ogm-eqa-box .ogm-eqa-errline { margin: .35rem 0; color: #b32d2e; line-height: 1.45; overflow-wrap: anywhere; }
+.ogm-eqa-box .ogm-eqa-empty { margin: 0; padding: 0; font-style: normal; line-height: 1.45; }
+.ogm-eqa-box .ogm-eqa-foot { margin: .55rem 0 0; font-size: 12px; }
+/* "AI can be wrong" reminders: one plain line, no box (2.6.0). */
+.ogm-eqa-box .ogm-eqa-disclaimer { margin: -.15rem 0 .8rem; font-size: 12px; line-height: 1.45; color: #646970; }
+.ogm-eqa-box .ogm-eqa-fixes + .ogm-eqa-disclaimer { margin: .5rem 0 0; }
+
+/* ---------- Typos & grammar: the fixes (2.6.0) ---------- */
+.ogm-eqa-box ul.ogm-eqa-fixes { margin: 0; padding: 0; list-style: none; }
+.ogm-eqa-box li.ogm-eqa-fix { margin: 0; padding: .35rem 0; border-top: 1px solid #f0f0f1; line-height: 1.5; overflow-wrap: anywhere; }
+.ogm-eqa-box li.ogm-eqa-fix:first-child { border-top: 0; padding-top: 0; }
+/* Struck out as well as red, and bold as well as green: not colour alone. */
+.ogm-eqa-fix-bad { color: #a12a2b; text-decoration: line-through; text-decoration-color: rgba(161, 42, 43, .55); }
+.ogm-eqa-fix-arrow { margin: 0 .4em; color: #646970; }
+.ogm-eqa-fix-good { color: #0f6b2a; font-weight: 600; }
+.ogm-eqa-fix-where {
+	display: inline-block;
+	margin-right: .2rem;
+	padding: 0 .4em;
+	font-size: 10px;
+	font-weight: 700;
+	line-height: 16px;
+	text-transform: uppercase;
+	letter-spacing: .04em;
+	vertical-align: 1px;
+	color: #50575e;
+	background: #f0f0f1;
+	border-radius: 3px;
+}
+.ogm-eqa-fix-both { padding: 0 .2em; font-weight: 600; color: #1d2327; background: #fcf0d4; border-radius: 2px; }
+.ogm-eqa-fix-hint { font-size: 12px; color: #646970; }
+
+/* ---------- Editor's Notes ---------- */
+.ogm-eqa-notes-none { color: #146c2e; font-weight: 600; }
+ul.ogm-eqa-notes { margin: 0; padding: 0; list-style: none; }
+/* 2.6.0: a colour bar, no card border. */
+li.ogm-eqa-note {
+	margin: 0 0 1.1rem;
+	padding: .1rem 0 .1rem .8rem;
+	background: none;
+	border: 0;
+	border-left: 3px solid #8c8f94;
+	border-radius: 0;
+	line-height: 1.45;
+}
+.ogm-eqa-note-head { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .45rem; margin-bottom: .2rem; }
+.ogm-eqa-note-head .ogm-eqa-copy { margin-left: auto; }
+.ogm-eqa-note-type {
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: .03em;
+}
+.ogm-eqa-note-where { font-size: 12px; font-style: italic; color: #646970; overflow-wrap: anywhere; }
+.ogm-eqa-note-text { color: #1d2327; overflow-wrap: anywhere; } /* 2.6.1: a long address wraps in the narrow sidebar */
+.ogm-eqa-note-why { margin-top: .2rem; font-size: 12px; color: #50575e; overflow-wrap: anywhere; }
+/* Type colours: the bar carries the hue; the label text stays AA-dark. */
+li.ogm-eqa-note-context     { border-left-color: #2271b1; } .ogm-eqa-note-context .ogm-eqa-note-type     { color: #135e96; }
+li.ogm-eqa-note-question    { border-left-color: #8a2be2; } .ogm-eqa-note-question .ogm-eqa-note-type    { color: #6a1fb0; }
+li.ogm-eqa-note-perspective { border-left-color: #00a32a; } .ogm-eqa-note-perspective .ogm-eqa-note-type { color: #00701d; }
+li.ogm-eqa-note-verify      { border-left-color: #dba617; } .ogm-eqa-note-verify .ogm-eqa-note-type      { color: #7a5800; }
+li.ogm-eqa-note-source      { border-left-color: #c3a6d9; } .ogm-eqa-note-source .ogm-eqa-note-type      { color: #5b3d78; }
+/* 2.2.0: paragraphs to add — OGM green; the label text stays AA-dark. */
+li.ogm-eqa-add              { border-left-color: #5b8c3e; } .ogm-eqa-add .ogm-eqa-note-type              { color: #2c4f22; }
+.ogm-eqa-add .ogm-eqa-note-text { font-weight: 600; }
+/* 2.6.0: with a draft, what it does is a small caption and the draft reads like story text. */
+.ogm-eqa-add .ogm-eqa-note-text.ogm-eqa-add-caption { margin-bottom: .3rem; font-size: 12px; font-weight: 400; color: #646970; }
+.ogm-eqa-box .ogm-eqa-add-draft { margin: 0; padding: 0; background: none; border: 0; }
+.ogm-eqa-box .ogm-eqa-add-draft .ogm-eqa-note-wording-text { margin: 0; font-size: 14px; line-height: 1.6; }
+.ogm-eqa-box .ogm-eqa-add-draft .ogm-eqa-note-wording-text p { margin: 0 0 .5em; }
+.ogm-eqa-box .ogm-eqa-add-draft .ogm-eqa-note-wording-text p:last-child { margin-bottom: 0; }
+.ogm-eqa-box .ogm-eqa-add-draft .ogm-eqa-flag-hint { margin: .3rem 0 0; }
+.ogm-eqa-box .ogm-eqa-add-check { margin-top: .4rem; }
+/* Notes stored before 2.1.0: "In story order." */
+.ogm-eqa-box .ogm-eqa-notes-order { margin: -.2rem 0 .5rem; font-size: 12px; }
+/* 2.1.1: notes 4–8 under their own heading, styled like the box's section titles. */
+.ogm-eqa-box .ogm-eqa-section-title.ogm-eqa-notes-more { margin-top: .9rem; padding-top: .75rem; border-top: 1px solid #f0f0f1; }
+/* 2.5.0: the smaller notes fold away under "More suggestions (n)", below the paragraphs to paste. */
+.ogm-eqa-box .ogm-eqa-more { margin-top: .2rem; padding-top: .6rem; border-top: 1px solid #f0f0f1; }
+.ogm-eqa-box .ogm-eqa-more-toggle { cursor: pointer; font-size: 13px; font-weight: 500; line-height: 1.4; color: #2271b1; padding: .15rem 0; }
+.ogm-eqa-box .ogm-eqa-more-toggle:hover { color: #135e96; }
+.ogm-eqa-box .ogm-eqa-more-toggle:focus-visible { outline: 2px solid #2271b1; outline-offset: 2px; border-radius: 2px; }
+.ogm-eqa-box .ogm-eqa-more[open] > .ogm-eqa-more-toggle { margin-bottom: .6rem; }
+.ogm-eqa-box .ogm-eqa-more li.ogm-eqa-note { margin-bottom: .85rem; }
+/* 2.1.0: suggested wording on a note (records from 2.1–2.4). Blanks are red
+   and bold, and their visible [TK: …] text marks them too (not colour alone). */
+.ogm-eqa-note-wording {
+	margin-top: .45rem;
+	padding: .4rem .5rem .45rem;
+	background: #f6f7f7;
+	border: 1px dashed #c3c4c7;
 	border-radius: 6px;
 }
-.ogm-eqa-inline-notice .button { margin-left: .4rem; }
-.ogm-eqa-clear-all-status { margin-left: .4rem; font-style: italic; color: #50575e; }
-
-/* "Dismiss" link on error alerts (meta box + Posts column) */
-.ogm-eqa-clear-error {
-	color: #b32d2e;
-	text-decoration: underline;
-	margin-left: .25rem;
+.ogm-eqa-note-wording-label {
+	display: block;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: .03em;
+	color: #50575e;
 }
-.ogm-eqa-clear-error:hover,
-.ogm-eqa-clear-error:focus { color: #8e1f19; }
+.ogm-eqa-box .ogm-eqa-note-wording-text { margin: .2rem 0 .4rem; color: #1d2327; line-height: 1.45; overflow-wrap: anywhere; }
+mark.ogm-eqa-blank { padding: 0; background: transparent; color: #b32d2e; font-weight: 700; }
+/* 2.2.0: a number the story doesn't have — check it. Underlined as well as
+   tinted, and explained by the line below, so not colour alone. */
+mark.ogm-eqa-flag {
+	padding: 0 .1em;
+	background: #fcf0d4;
+	color: #1d2327;
+	border-bottom: 2px dotted #996800;
+	border-radius: 2px;
+}
+.ogm-eqa-box .ogm-eqa-flag-hint { margin: 0 0 .4rem; font-size: 12px; color: #50575e; }
+/* 2.1.0: blanks still in the saved post. */
+.ogm-eqa-box .ogm-eqa-blanks {
+	margin: .4rem 0 .6rem;
+	padding: .45rem .6rem;
+	line-height: 1.45;
+	color: #8a2424;
+	background: #fcf0f1;
+	border: 1px solid #f0c5c8;
+	border-radius: 8px;
+	overflow-wrap: anywhere;
+}
+.ogm-eqa-box .ogm-eqa-blanks[hidden] { display: none; }
+.ogm-eqa-stat .sub { font-size: .75rem; color: #646970; margin-top: .1rem; }
 
 /* Settings: "Refresh models" inline status */
 .ogm-eqa-refresh-status { margin-left: .4rem; color: #50575e; font-style: italic; font-size: .9rem; }
@@ -337,7 +427,7 @@ ol.ogm-eqa-list span { color: #777; }
 	padding: .7rem .9rem;
 	box-shadow: 0 1px 2px rgba(0, 0, 0, .04);
 }
-.ogm-eqa-stat .k { font-size: .68rem; text-transform: uppercase; letter-spacing: .03em; color: #8c8f94; }
+.ogm-eqa-stat .k { font-size: .68rem; text-transform: uppercase; letter-spacing: .03em; color: #646970; }
 .ogm-eqa-stat .v { font-size: 1.4rem; font-weight: 700; margin-top: .15rem; color: #1d2327; }
 
 .ogm-eqa-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin: .3rem 0 .2rem; }
@@ -346,12 +436,16 @@ ol.ogm-eqa-list span { color: #777; }
 
 .ogm-eqa-cost-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ogm-eqa-cost-table th {
-	text-align: left; color: #8c8f94; font-size: .68rem; text-transform: uppercase; letter-spacing: .03em;
+	text-align: left; color: #646970; font-size: .68rem; text-transform: uppercase; letter-spacing: .03em;
 	border-bottom: 1px solid #eef0f1; padding: .4rem .3rem;
 }
 .ogm-eqa-cost-table td { border-bottom: 1px solid #f4f5f6; padding: .45rem .3rem; }
 .ogm-eqa-cost-table th.r, .ogm-eqa-cost-table td.r { text-align: right; }
 .ogm-eqa-cost-table code { background: #f6f7f7; border: 1px solid #e6e7e8; border-radius: 4px; padding: 0 5px; font-size: 12px; }
+/* 2.6.2: on a narrow screen the Costs tables scroll inside their cards, not the page. */
+.ogm-eqa-table-scroll { overflow-x: auto; }
+.ogm-eqa-request-log td { white-space: nowrap; }
+.ogm-eqa-request-log td.ogm-eqa-wrap { white-space: normal; min-width: 12rem; }
 
 .ogm-eqa-budget-bar { height: 10px; background: #eef0f1; border-radius: 999px; overflow: hidden; margin: .3rem 0; }
 .ogm-eqa-budget-bar span { display: block; height: 100%; background: #5b8c3e; }
