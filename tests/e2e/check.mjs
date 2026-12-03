@@ -103,7 +103,7 @@ async function waitDone(parts, ms) {
       if (r) seen[p] = true;
       else if (seen[p] && !(p in at)) at[p] = Date.now() - t0;
     }
-    const spinning = await page.$eval(`${box} .spinner`, (s) => s.classList.contains('is-active')).catch(() => false);
+    const spinning = await page.$eval(`${box} .ogm-eqa-progress`, (s) => s.classList.contains('is-active')).catch(() => false); // 2.7.1: the bar
     if (!spinning) { for (const p of parts) if (!(p in at)) at[p] = Date.now() - t0; return at; }
     await page.waitForTimeout(100);
   }
@@ -132,7 +132,7 @@ const menu = await page.$$eval('#toplevel_page_ogm-editorial-qa-settings .wp-sub
 check(JSON.stringify(menu) === JSON.stringify(['Settings', 'Costs']), 'menu: Settings and Costs only', menu);
 await page.goto(`${BASE}/wp-admin/edit.php`, { waitUntil: 'domcontentloaded' });
 const cols = await page.$$eval('#posts-filter thead th', (ths) => ths.map((t) => t.id));
-check(!cols.some((id) => id.includes('ogm')), 'Posts list: no Copydesk column', cols);
+check(cols.filter((id) => id.includes('ogm')).join() === 'ogm_eqa_typos' && cols.indexOf('ogm_eqa_typos') === cols.indexOf('date') - 1, 'Posts list (2.7.0): one Copydesk column, Typos & grammar, before Date', cols);
 
 /* ================================== the 1.16 job finishes in the 2.0 box === */
 setOpt('cd_e2e_bg_delay', 100000); // keep the 1.16 job running while the editor opens
@@ -166,6 +166,9 @@ check(await page.$eval('input[name="ogm_eqa_settings[notes_enabled]"]', (i) => !
 check(await page.$eval('input[name="ogm_eqa_settings[notes_wording]"]', (i) => i.checked), 'Settings: "Write the paragraphs out, ready to paste" on by default');
 check((await page.$eval('#ogm-eqa-notes-adds', (s) => s.value)) === '2' && JSON.stringify(await page.$$eval('#ogm-eqa-notes-adds option', (os) => os.map((o) => o.value))) === '["1","2","3"]', 'Settings (2.5.0): Paragraphs to add, 1–3, 2 by default');
 await page.check('input[name="ogm_eqa_settings[notes_enabled]"]');
+// 2.8.0: a re-check keeps the notes by default (tests/e2e/recheck.mjs); this
+// suite's checks write new ones each time, as before.
+await page.check('input[name="ogm_eqa_settings[notes_recheck]"][value="new"]');
 await page.fill('#ogm-eqa-check-limit', '2');
 await page.fill('#ogm-eqa-check-window', '1');
 await page.screenshot({ path: `${E}/shots/settings.png`, fullPage: true });
@@ -461,7 +464,7 @@ await (await page.$('#ogm-eqa-metabox')).screenshot({ path: `${E}/shots/box-emoj
 // here, 30 s normally) the page's status checks cancel each job and send it
 // again directly — one per status check — and the box keeps waiting until
 // each result is stored (a slow direct notes reply proves it: no reload).
-wpEval(`foreach (['_ogm_eqa_checks', '_ogm_eqa_notes', '_ogm_eqa_report', '_ogm_eqa_typos_sig', '_ogm_eqa_scanned_hash'] as $k) delete_post_meta(${POST}, $k); delete_option('ogm_eqa_request_log');`);
+wpEval(`foreach (['_ogm_eqa_checks', '_ogm_eqa_notes', '_ogm_eqa_report', '_ogm_eqa_typos_sig', '_ogm_eqa_scanned_hash'] as $k) delete_post_meta(${POST}, $k);`);
 setOpt('cd_e2e_bg_queued', 1); setOpt('cd_e2e_queue_wait', 10); setOpt('cd_e2e_bg_delay', 0); setOpt('cd_e2e_delay_notes', 5);
 setBody('The council have said teh budget will be published next week. Queued run.');
 await openEditor();
@@ -474,14 +477,18 @@ const qc = calls().slice(n0);
 const qk = (k, b) => qc.filter((c) => c.kind === k && c.background === b);
 check(qk('scan', true).length === 1 && qk('notes', true).length === 1 && qk('scan', false).length === 1 && qk('notes', false).length === 1, 'never started: each part went out in the background, then once directly', qc.map((c) => [c.kind, c.background]));
 const qCancels = qc.filter((c) => c.kind === 'cancel');
-check(qCancels.length === 2 && qCancels.every((c) => c.t < Math.max(...qc.filter((x) => (x.kind === 'scan' || x.kind === 'notes') && !x.background).map((x) => x.t))), 'never started: both jobs cancelled before being sent again', qc.map((c) => [c.kind, c.t]));
+// By the log's order, not its times: they're to 10 ms, and a cancel and the
+// send right after it, in one request, can share one.
+const qDirect = qc.map((c, i) => ((c.kind === 'scan' || c.kind === 'notes') && !c.background ? i : -1)).filter((i) => i >= 0);
+check(qCancels.length === 2 && qDirect.length === 2 && qDirect.every((d, k) => qc.slice(0, d).filter((c) => c.kind === 'cancel').length >= k + 1), 'never started: both jobs cancelled before being sent again', qc.map((c) => [c.kind, c.t]));
 check(qk('scan', false)[0]?.timeout === 45 && qk('notes', false)[0]?.timeout === 90, 'sent again with the usual timeouts (typos 45 s, notes 90 s)', [qk('scan', false)[0]?.timeout, qk('notes', false)[0]?.timeout]);
 const qStatus = ajax.filter((a) => a.action === 'ogm_eqa_check_status').length;
 check((await text(`${sec('typos')} .ogm-eqa-section-title .ogm-eqa-badge`)) === '2 to fix' && (await page.$$(noteSel)).length === 5 && (await text(`${sec('notes')} .ogm-eqa-section-status`)) === '' && (await text(`${sec('typos')} .ogm-eqa-section-status`)) === '', `never started: both results shown without a reload (${qSecs} s, ${qStatus} status checks)`);
 check(qSecs < 60, `never started: done in ${qSecs} s, not after a 3-minute cutoff`);
 await (await page.$('#ogm-eqa-metabox')).screenshot({ path: `${E}/shots/box-resent.png` });
 await page.goto(`${BASE}/wp-admin/admin.php?page=ogm-editorial-qa-costs`, { waitUntil: 'domcontentloaded' });
-const qRows = await page.$$eval('.ogm-eqa-request-log tbody tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.trim())));
+// The newest four: this run's (2.9.0 lists every request, direct and Anthropic ones too).
+const qRows = (await page.$$eval('.ogm-eqa-request-log tbody tr', (trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent.trim())))).slice(0, 4);
 const qEnds = qRows.map((r) => r[9]).sort();
 check(JSON.stringify(qEnds) === JSON.stringify(['Done (sent directly)', 'Done (sent directly)', 'Sent again: never started', 'Sent again: never started']), 'Costs: each part listed as sent again, then done directly', qRows);
 check(qRows.filter((r) => r[9] === 'Done (sent directly)').every((r) => /^\d[\d,]* *$/.test(r[8]) || r[8] === '—'), 'Costs: a direct reply\'s output without a thinking count', qRows.map((r) => r[8]));

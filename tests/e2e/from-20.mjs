@@ -88,7 +88,8 @@ async function openEditor() {
 async function checkPost() {
   ajax.length = 0;
   await page.click(`${box} .ogm-eqa-check`);
-  await page.waitForFunction((s) => !document.querySelector(s).classList.contains('is-active'), `${box} .spinner`, { timeout: 60000, polling: 200 });
+  // The spinner on 2.0, the progress bar from 2.7.1.
+  await page.waitForFunction((s) => !document.querySelector(s).classList.contains('is-active'), `${box} .ogm-eqa-progress, ${box} .spinner`, { timeout: 60000, polling: 200 });
 }
 const notesView = () => page.$$eval(noteSel, (ls) => ls.map((l) => [(l.className.match(/ogm-eqa-note-(\w+)/) || [])[1], l.querySelector('.ogm-eqa-note-where').textContent.trim().slice(0, 3)]));
 const text = (sel) => page.$eval(sel, (el) => el.textContent.trim()).catch(() => null);

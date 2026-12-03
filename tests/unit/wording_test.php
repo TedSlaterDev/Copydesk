@@ -4,8 +4,8 @@
  * schema with the setting on and off, clean_wording()'s checks (one case per
  * rule, plus the keep cases), rendering and escaping, the "Most important
  * first." line, leftover [TK: …] blanks in the saved post (box + start /
- * status replies), the typo prompt's TK line, the setting, and a background
- * job started before 2.1.0.
+ * status replies), the typo prompt's TK line, and the setting. (2.9.0: note
+ * wording and the jobs 2.1–2.4 started are gone; their checks now say so.)
  * Run: php tests/unit/wording_test.php   (or bash tests/run.sh)
  */
 require dirname(__DIR__) . '/bootstrap.php';
@@ -36,12 +36,14 @@ $PARAS = ['The city council voted 5-2 on Tuesday to remove Mayor Jane Doe, who h
           'The vote followed a $4,000 audit of the mayor\'s travel spending.',
           '“This is long overdue,” council member Sam Lee said.'];
 $TITLE = 'Council removes mayor in 5-2 vote';
-/** One note with $wording, through build_notes() with wording on; returns its stored wording. */
+/** One note with $wording, through build_notes(); returns its stored wording (2.9.0: always ''). */
 function w($wording, $type = 'context') {
-    global $PARAS, $TITLE;
-    $b = cd_call('build_notes', [['type' => $type, 'paragraph' => 1, 'note' => 'Give the vote details.', 'why' => 'Readers ask.', 'wording' => $wording]], $PARAS, true, $TITLE);
+    global $PARAS;
+    $b = cd_call('build_notes', [['type' => $type, 'paragraph' => 1, 'note' => 'Give the vote details.', 'why' => 'Readers ask.', 'wording' => $wording]], $PARAS);
     return count($b) === 1 ? $b[0]['wording'] : 'NOTE DROPPED';
 }
+/** A paragraph to add's draft through clean_wording(): [kept text or '', why]. */
+function draft($w) { $why = 'unset'; $args = [$w, &$why]; $out = (new ReflectionMethod('OGM_Editorial_QA', 'clean_wording'))->invokeArgs(null, $args); return [$out, $why]; }
 
 /* ------------------------------------------------------- prompt + schema */
 cd_reset(); settings_on();
@@ -74,62 +76,29 @@ check(($add_on['properties']['wording'] ?? null) === ['type' => 'string'] && $ad
 check($item_on === $item_off, 'schema on (2.5.0): notes are never drafted');
 check(strpos(json_encode($on), 'maxLength') === false && strpos(json_encode($on), 'pattern') === false, 'schema on: no length/pattern keywords (Anthropic)');
 
-/* ------------------------------------------------------ clean_wording keeps */
-check(w('The council voted [TK: vote count] to remove the mayor under [TK: rule or charter section].') === 'The council voted [TK: vote count] to remove the mayor under [TK: rule or charter section].', 'keep: two blanks');
-check(w('The council voted [tk:vote count] to remove the mayor under [ TK :  the rule ].') === 'The council voted [TK: vote count] to remove the mayor under [TK: the rule].', 'keep: blanks normalized to [TK: label]');
-check(w('[TK: name], a downtown business owner, said [TK: response].', 'perspective') === '[TK: name], a downtown business owner, said [TK: response].', 'keep: a perspective template');
-check(w('Doe can appeal the removal by [TK: date], [TK: body] said in [TK: document].') !== '', 'keep: exactly three blanks');
-check(w('The council voted 5-2 on Tuesday, the first removal since 2019.') !== '', 'keep: numbers that are in the story');
-check(w('The audit cost 4000 dollars, according to [TK: source].') !== '', 'keep: 4000 matches the story\'s $4,000');
-check(w('The council plans to hold [TK: 2027 special election date] next.') !== '', 'keep: a number inside a blank isn\'t checked');
-check(w("The city manager's office will set the date of [TK: the special election].") !== '', 'keep: apostrophes are fine');
-check(w('Who replaces Doe until [TK: date of the special election]?') !== '', 'keep: a question mark ends it');
-check(w('<b>The council</b> voted [TK: vote count] on   Tuesday.') === 'The council voted [TK: vote count] on Tuesday.', 'keep: tags stripped, spaces collapsed');
-check(w('Doe became mayor in 2019 and was removed after [TK: number] years.', 'nonsense') !== '', 'keep: an unknown type falls back to Context, which may have wording');
-
-/* ----------------------------------------------------- clean_wording drops */
-$drops = [
-    'verify type'                => ['The council voted [TK: vote count].', 'verify'],
-    'source type'                => ['The ordinance is posted at [TK: link].', 'source'],
-    'empty'                      => ['', 'context'],
-    'not a string'               => [['The council voted.'], 'context'],
-    'over 400 characters'        => [str_repeat('The council met again. ', 18) . 'Done.', 'context'],
-    'no closing punctuation'     => ['The council voted [TK: vote count] to remove the mayor', 'context'],
-    'fewer than 4 words outside' => ['[TK: name] said [TK: response].', 'perspective'],
-    'four blanks'                => ['[TK: a] and [TK: b] met [TK: c] at [TK: d] today.', 'context'],
-    'a stray bracket'            => ['The council [voted] to remove the mayor on Tuesday.', 'context'],
-    'a half blank'               => ['The council voted [TK: vote count to remove the mayor.', 'context'],
-    'an empty blank'             => ['The council voted [TK: ] to remove the mayor.', 'context'],
-    'a 61-character label'       => ['The council voted [TK: ' . str_repeat('x', 61) . '] to remove her.', 'context'],
-    'straight double quote'      => ['Doe called it "a coup" on [TK: day].', 'context'],
-    'curly open quote'           => ['Doe called it “a coup on [TK: day].', 'context'],
-    'curly close quote'          => ['Doe called it a coup” on [TK: day].', 'context'],
-    'guillemets'                 => ['Doe called it «a coup» on [TK: day].', 'context'],
-    'a number not in the story'  => ['The council voted 6-1 on Tuesday to remove the mayor.', 'context'],
-    'a year not in the story'    => ['Doe was first elected mayor in 2015, records show.', 'context'],
-    'a dollar figure not in it'  => ['The audit found $12,500 in questioned travel spending.', 'context'],
-    'request for comment'        => ['Doe did not immediately respond to a request for comment.', 'perspective'],
-    'declined to comment'        => ['A spokesperson for Doe declined to comment on [TK: day].', 'perspective'],
-    'didn’t respond (curly)'     => ['Doe’s office didn’t respond to questions on [TK: day].', 'perspective'],
-    "didn't reply"               => ["Doe's lawyer didn't reply to messages about the vote.", 'perspective'],
-    'could not be reached'       => ['Doe could not be reached about the council vote.', 'perspective'],
-    'reached out'                => ['The paper reached out to Doe about the vote.', 'perspective'],
-    'no comment'                 => ['Doe said there would be no comment on the vote.', 'perspective'],
-    'has not responded'          => ['Doe has not responded to the council vote yet.', 'perspective'],
-];
-foreach ($drops as $label => [$text, $type]) {
-    check(w($text, $type) === '', "drop: $label", w($text, $type));
+/* ----------------------------------------- note wording (gone, 2.9.0) */
+// 2.5.0 stopped drafting notes; 2.9.0 removed the rules for the notes jobs
+// 2.1–2.4 started (blanks, a 400-character cap, numbers checked). Whatever
+// wording the model sends with a note, none is kept, and the note stays.
+foreach (['context', 'question', 'perspective', 'source', 'nonsense'] as $t) {
+    check(w('The council voted 5-2 on Tuesday to remove the mayor from office.', $t) === '', "note wording ($t): not kept, the note stays");
 }
-$b = cd_call('build_notes', [['type' => 'verify', 'paragraph' => 1, 'note' => 'Confirm the 5-2 tally.', 'why' => 'Tallies get garbled.', 'wording' => 'The council voted [TK: tally].']], $PARAS, true, $TITLE);
-check(count($b) === 1 && $b[0]['note'] === 'Confirm the 5-2 tally.' && $b[0]['wording'] === '', 'drop: wording goes, the note stays');
-$b = cd_call('build_notes', [['type' => 'context', 'paragraph' => 1, 'note' => 'Say what rule allowed it.', 'why' => 'x', 'wording' => 'The council acted under [TK: rule].']], $PARAS);
-check($b[0]['wording'] === '', 'wording off: anything the model sent is ignored');
-$b = cd_call('build_notes', [['type' => 'context', 'paragraph' => 1, 'note' => 'Say what rule allowed it.', 'why' => 'x']], $PARAS, true, $TITLE);
-check($b[0]['wording'] === '', 'wording on, none sent → \'\'');
-$b = cd_call('build_notes', [['type' => 'context', 'paragraph' => 0, 'note' => 'Say who leads now.', 'why' => 'x', 'wording' => 'The removal leaves [TK: who] in charge until 2019.']], $PARAS, true, '');
-check($b[0]['wording'] !== '', 'numbers: paragraphs count without a title');
-$b = cd_call('build_notes', [['type' => 'context', 'paragraph' => 0, 'note' => 'Say the vote.', 'why' => 'x', 'wording' => 'The council removed Doe in a 5-2 vote on Tuesday.']], ['No numbers here at all.'], true, 'Council removes mayor in 5-2 vote');
-check($b[0]['wording'] !== '', 'numbers: the headline counts too');
+check(w('The council voted [TK: vote count] to remove the mayor.') === '' && w('') === '' && w(['x']) === '', 'note wording: blanks, empty, not a string — none kept');
+check(w('Is the 5-2 tally right?', 'verify') === 'NOTE DROPPED', 'a Verify note is dropped (2.2.0; 2.9.0: always)');
+
+// The blank forms 2.1 offered are placeholders (2.4.0) in a paragraph to
+// add's draft — never kept, whatever their shape.
+foreach ([
+    'two blanks'           => ['The council voted [TK: vote count] to remove the mayor under [TK: rule or charter section] on Tuesday.', 'placeholder'],
+    'normalizable blanks'  => ['The council voted [tk:vote count] to remove the mayor under [ TK :  the rule ] this week.', 'placeholder'],
+    'a half blank'         => ['The council voted [TK: vote count to remove the mayor from office this week.', 'placeholder'],
+    'an empty blank'       => ['The council voted [TK: ] to remove the mayor from office this week.', 'placeholder'],
+    'a 61-character label' => ['The council voted [TK: ' . str_repeat('x', 61) . '] to remove her from office this week.', 'placeholder'],
+    'TK: without brackets' => ['The council voted TK: count to remove the mayor from office this week.', 'placeholder'],
+    'a stray bracket'      => ['The council [voted] to remove the mayor from office on Tuesday this week.', 'bracket'],
+] as $label => [$text, $code]) {
+    check(draft($text) === ['', $code], "draft: $label → $code", json_encode(draft($text)));
+}
 
 /* -------------------------------------------------------------- rendering */
 cd_reset(); settings_on(); story_post();
@@ -173,11 +142,11 @@ $st = get_post_meta(42, '_ogm_eqa_notes', true);
 check(isset($sent['text']['format']['schema']['properties']['add']['items']['properties']['wording']) && !isset($sent['text']['format']['schema']['properties']['notes']['items']['properties']['wording']) && strpos($sent['instructions'], 'Drafts. Each item in add also has:') !== false, 'generate on: schema (wording for paragraphs only, 2.5.0) + block sent');
 check(array_column($st['notes'], 'type') === ['question', 'question'] && $st['order'] === 'rank' && $st['wording'] === 1 && $st['layout'] === 'grow' && $st['add'] === [] && $st['style'] === 'plain', 'generate on (2.2.0): the Verify note dropped, the model\'s order kept, record flags');
 check(array_column($st['notes'], 'wording') === ['', ''] && !isset($st['notes'][0]['nodraft']) && !isset($st['notes'][1]['nodraft']), 'generate on (2.5.0): a note\'s wording is ignored');
-// A job 2.4 started (no style in its context) still finishes with its notes' wording.
+// 2.9.0: a job 2.4 started (no style in its context) can't still be running;
+// one without a style finishes like any other — no note wording.
 $ctx24 = ['provider' => 'openai', 'model' => 'gpt-4o-mini', 'effort' => '', 'hash' => 'h', 'title' => $TITLE, 'paragraphs' => $PARAS, 'wording' => true, 'layout' => 'grow', 'truncated_message' => '', 'check_id' => ''];
 $st = cd_call('finish_notes', 42, $ctx24, ['payload' => $payload, 'input_tokens' => 0, 'output_tokens' => 0]);
-check(array_column($st['notes'], 'wording') === ['', 'Council member Sam Lee will serve as acting mayor until 2027.'] && array_column($st['notes'], 'flags') === [[], ['2027']], 'a 2.4 job (2.2.0): a number not in the story is kept and flagged to check; (2.4.0) wording with a blank dropped', json_encode(array_column($st['notes'], 'flags')));
-check(($st['notes'][0]['nodraft'] ?? '') === 'placeholder' && !isset($st['notes'][1]['nodraft']) && !isset($st['style']), 'a 2.4 job (2.4.0): the dropped wording says why');
+check(array_column($st['notes'], 'wording') === ['', ''] && array_column($st['notes'], 'flags') === [[], []] && !isset($st['notes'][0]['nodraft']) && $st['style'] === 'plain', 'a job with no style (2.9.0): no note wording, nothing flagged, the record says plain', json_encode(array_column($st['notes'], 'flags')));
 
 cd_reset(); settings_on(['notes_wording' => 0]); story_post();
 cd_http_reply(200, openai_ok($payload));
@@ -193,11 +162,11 @@ cd_call('generate_editor_notes', get_post(42), OGM_Editorial_QA::settings());
 $sent = body_of();
 check(in_array('wording', $sent['output_config']['format']['schema']['properties']['add']['items']['required'], true) && strpos($sent['system'], 'Drafts. Each item in add also has:') !== false, 'generate on, Claude: schema + block sent');
 
-/* ------------------------------------------------- a job from before 2.1.0 */
+/* ---------------------------------- a context with no wording or title */
 cd_reset(); settings_on(); story_post();
 $ctx = ['provider' => 'openai', 'model' => 'gpt-6-luna', 'effort' => '', 'hash' => 'h', 'paragraphs' => $PARAS, 'truncated_message' => '', 'check_id' => ''];
 $rec = cd_call('finish_notes', 42, $ctx, ['payload' => $payload, 'input_tokens' => 0, 'output_tokens' => 0]);
-check($rec['wording'] === 0 && array_column($rec['notes'], 'wording') === ['', '', ''], 'old job (no wording/title in its context): no wording');
+check($rec['wording'] === 0 && array_column($rec['notes'], 'wording') === ['', ''] && $rec['layout'] === 'grow', 'no wording or title in the context: no wording; finished as today\'s (2.9.0)');
 
 /* ---------------------------------------------------------- leftover blanks */
 cd_reset(); settings_on();

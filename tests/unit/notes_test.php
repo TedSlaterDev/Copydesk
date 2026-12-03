@@ -27,8 +27,10 @@ function anthropic_ok(array $payload, $in = 1200, $out = 300) {
         'usage' => ['input_tokens' => $in, 'output_tokens' => $out]];
 }
 function settings_on(array $over = []) {
+    // 2.8.0: these cases write notes on every click, over any stored ones
+    // (the 'new' setting); recheck_test.php covers 'keep', the default.
     update_option('ogm_eqa_settings', $over + ['provider' => 'openai', 'openai_api_key' => 'test-key-openai', 'openai_model' => 'gpt-4o-mini',
-        'anthropic_api_key' => 'test-key-anthropic', 'anthropic_model' => 'claude-haiku-4-5', 'notes_enabled' => 1, 'post_types' => ['post']]);
+        'anthropic_api_key' => 'test-key-anthropic', 'anthropic_model' => 'claude-haiku-4-5', 'notes_enabled' => 1, 'post_types' => ['post'], 'notes_recheck' => 'new']);
 }
 function sample_notes() {
     return ['notes' => [
@@ -85,11 +87,12 @@ check($schema['properties']['notes']['items']['properties']['type']['enum'] === 
 /* ------------------------------------------------------------- build_notes */
 $paras = ['First paragraph has several words in it for the excerpt test.', 'Second.', 'Third paragraph.'];
 $raw = [
-    ['type' => 'verify', 'paragraph' => 3, 'note' => 'Check the vote count.', 'why' => 'Numbers get garbled.'],
+    ['type' => 'question', 'paragraph' => 3, 'note' => 'Check the vote count.', 'why' => 'Numbers get garbled.'],
+    ['type' => 'verify', 'paragraph' => 2, 'note' => 'Is the date right?', 'why' => 'A correction.'],
     ['type' => 'bogus', 'paragraph' => 1, 'note' => 'Explain who the <b>council</b> members are.', 'why' => 'Context.'],
     ['type' => 'question', 'paragraph' => 99, 'note' => 'When does it start?', 'why' => 'Timing.'],
     ['type' => 'question', 'paragraph' => -2, 'note' => 'Who pays?', 'why' => 'Cost.'],
-    ['type' => 'verify', 'paragraph' => '2', 'note' => 'CHECK the vote count!', 'why' => 'dup'],
+    ['type' => 'source', 'paragraph' => '2', 'note' => 'CHECK the vote count!', 'why' => 'dup'],
     ['type' => 'context', 'paragraph' => 1, 'note' => '   ', 'why' => 'empty'],
     'not-an-array',
     ['type' => 'context', 'paragraph' => 2, 'note' => str_repeat('word ', 100), 'why' => str_repeat('reason ', 60)],
@@ -102,6 +105,8 @@ check(isset($by_note['Explain who the council members are.']) && $by_note['Expla
 check(isset($by_note['When does it start?']) && $by_note['When does it start?']['paragraph'] === 0, 'build: out-of-range paragraph → whole story');
 check(isset($by_note['Who pays?']) && $by_note['Who pays?']['paragraph'] === 0, 'build: negative paragraph → whole story');
 check(!isset($by_note['CHECK the vote count!']), 'build: near-duplicate dropped (first wins)');
+check(!isset($by_note['Is the date right?']), 'build: a Verify note dropped (2.2.0: never a correction; 2.9.0: always)');
+check(array_unique(array_map(function ($n) { return $n['wording'] . json_encode($n['flags']); }, $b)) === ['[]'] && !array_filter(array_column($b, 'nodraft')), 'build: no wording on notes (2.5.0), flags [] for the record\'s shape');
 $long = $b[4];
 check(mb_strlen($long['note']) <= 301 && substr($long['note'], -3) === '…', 'build: long note capped at a word boundary with …', (string)mb_strlen($long['note']));
 check(mb_strlen($long['why']) <= 241, 'build: long why capped');
@@ -110,8 +115,8 @@ check($p1['excerpt'] === 'First paragraph has several words in it for…', 'buil
 $many = [];
 for ($i = 1; $i <= 12; $i++) $many[] = ['type' => 'context', 'paragraph' => 1, 'note' => "Distinct note number $i here.", 'why' => 'x'];
 $b12 = cd_call('build_notes', $many, $paras);
-check(count($b12) === 8, 'build: capped at NOTES_MAX (8)');
-check($b12[0]['note'] === 'Distinct note number 1 here.' && $b12[7]['note'] === 'Distinct note number 8 here.', 'build: cap keeps the model\'s top-ranked notes in order');
+check(count($b12) === 5, 'build: capped at MORE_NOTES_MAX (5; 2.9.0: the 2.1 cap of 8 is gone)');
+check($b12[0]['note'] === 'Distinct note number 1 here.' && $b12[4]['note'] === 'Distinct note number 5 here.', 'build: cap keeps the model\'s top-ranked notes in order');
 
 /* ---------------------------------------------------- call_structured: OpenAI */
 cd_reset();
@@ -236,12 +241,16 @@ check($sent['instructions'] === OGM_Editorial_QA::default_notes_instructions() .
 check(strpos($sent['input'], '[3] “This is long overdue,” Mayor Jane Doe said.') !== false, 'generate: quote reaches the model as a numbered paragraph');
 check($GLOBALS['cd_http_log'][0]['args']['timeout'] === 90, 'generate: 90 s timeout');
 
-// Before the ledger upgrade is verified, rows go in WITHOUT kind.
+// Before the ledger upgrade is verified, rows go in WITHOUT kind (2.9.0: or
+// any column not verified).
 cd_reset(); settings_on();
 update_option('ogm_eqa_db_version', '1');
 cd_http_reply(200, openai_ok(sample_notes()));
 cd_call('generate_editor_notes', story_post(), OGM_Editorial_QA::settings());
-check(count($GLOBALS['wpdb']->inserts) === 1 && !array_key_exists('kind', $GLOBALS['wpdb']->inserts[0]['data']), 'generate: v1 ledger → no kind column written');
+check(count($GLOBALS['wpdb']->inserts) === 1 && array_keys($GLOBALS['wpdb']->inserts[0]['data']) === ['created_gmt', 'provider', 'model', 'post_id', 'input_tokens', 'output_tokens', 'cost_micros'], 'generate: v1 ledger → no kind column written', json_encode(array_keys($GLOBALS['wpdb']->inserts[0]['data'])));
+update_option('ogm_eqa_db_version', '2');
+cd_call('generate_editor_notes', story_post(), OGM_Editorial_QA::settings());
+check(array_keys($GLOBALS['wpdb']->inserts[1]['data']) === ['created_gmt', 'provider', 'model', 'post_id', 'input_tokens', 'output_tokens', 'cost_micros', 'kind'], 'generate: v2 ledger → up to kind (2.9.0: none of schema 3\'s)', json_encode(array_keys($GLOBALS['wpdb']->inserts[1]['data'])));
 
 // Failed but billed: ledger yes, meta untouched.
 cd_reset(); settings_on();
@@ -253,11 +262,13 @@ check(is_wp_error($r) && strpos($r->get_error_message(), 'ran out of room') !== 
 check(count($GLOBALS['wpdb']->inserts) === 1 && $GLOBALS['wpdb']->inserts[0]['data']['output_tokens'] === 4000, 'generate: truncated request still recorded in ledger');
 check(get_post_meta(42, '_ogm_eqa_notes', true)['hash'] === 'old', 'generate: failed request leaves previous notes alone');
 
-// Unbilled failure: nothing in the ledger.
+// Unbilled failure (2.9.0): a row with no cost, saying it failed.
 cd_reset(); settings_on();
+update_option('ogm_eqa_db_version', '3');
 cd_http_reply(401, ['error' => ['message' => 'bad key']]);
 $r = cd_call('generate_editor_notes', story_post(), OGM_Editorial_QA::settings());
-check(is_wp_error($r) && !$GLOBALS['wpdb']->inserts, 'generate: HTTP error → no ledger row');
+$row = $GLOBALS['wpdb']->inserts[0]['data'] ?? [];
+check(is_wp_error($r) && count($GLOBALS['wpdb']->inserts) === 1 && $row['input_tokens'] === 0 && $row['cost_micros'] === 0 && $row['outcome'] === 'direct_error' && $row['kind'] === 'notes', 'generate: HTTP error → a row with no cost (direct_error)', json_encode($row));
 
 // Wrong shape, custom prompt, Anthropic provider, filter.
 cd_reset(); settings_on(['provider' => 'anthropic', 'notes_instructions' => 'MY CUSTOM PROMPT']);
@@ -311,10 +322,8 @@ cd_reset();
 $def = OGM_Editorial_QA::defaults();
 check($def['notes_enabled'] === 1 && $def['notes_instructions'] === '', 'defaults: notes on for new installs (2.0.0), default prompt');
 update_option('ogm_eqa_notes_off_default', '1');
-check(cd_call('settings')['notes_enabled'] === 0, 'an upgraded site that never chose: notes stay off');
-update_option('ogm_eqa_settings', ['notes_enabled' => 1]);
-check(cd_call('settings')['notes_enabled'] === 1, 'an upgraded site that chose: its choice wins');
-delete_option('ogm_eqa_settings'); delete_option('ogm_eqa_notes_off_default');
+check(cd_call('settings')['notes_enabled'] === 1, '2.9.0: settings() no longer reads the 2.0.0 flag (fold_old_settings() writes it into the settings once)');
+delete_option('ogm_eqa_notes_off_default');
 $o = OGM_Editorial_QA::sanitize_settings(['notes_enabled' => '1', 'notes_instructions' => OGM_Editorial_QA::default_notes_instructions()]);
 check($o['notes_enabled'] === 1 && $o['notes_instructions'] === '', 'sanitize: enabled; default prompt stored as ""');
 $o = OGM_Editorial_QA::sanitize_settings(['notes_instructions' => "  Only flag missing sources.  "]);

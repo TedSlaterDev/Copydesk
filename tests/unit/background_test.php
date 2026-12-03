@@ -27,19 +27,24 @@ function bg_reset(array $settings = []) {
     $GLOBALS['cd_gets'] = []; $GLOBALS['cd_get_log'] = []; $GLOBALS['cd_on_get'] = null;
     $GLOBALS['cd_filters']['ogm_eqa_background'] = function ($on) { return true; };
     $GLOBALS['cd_filters']['ogm_eqa_inline_wait'] = function ($w) { return 0; };
-    update_option('ogm_eqa_db_version', '2'); // ledger has the `kind` column
+    cd_sql(3); // 2.9.0: a real (SQLite) ledger table at schema 3 — the request log and times are its rows
     update_option('ogm_eqa_settings', $settings + ['provider' => 'openai', 'openai_api_key' => 'k', 'openai_model' => 'gpt-6-luna',
         'anthropic_api_key' => 'ak', 'anthropic_model' => 'claude-haiku-5-5', 'notes_enabled' => 1, 'post_types' => ['post'],
         'check_limit' => 0]); // the limit has its own suite (check_test.php)
 }
 function post_body($i) { return json_decode($GLOBALS['cd_http_log'][$i]['args']['body'], true); }
 function meta($id, $k) { return $GLOBALS['cd_meta'][$id][$k] ?? null; }
+/** A run without its start time (2.7.1: 't', checked in progress_test.php). */
+function bare($run) { return is_array($run) ? array_diff_key($run, ['t' => 1]) : $run; }
 function queued($id = 'resp_1') { return ['id' => $id, 'object' => 'response', 'status' => 'queued', 'background' => true]; }
 function running($id = 'resp_1') { return ['id' => $id, 'status' => 'in_progress']; }
 function oai_done($text, $id = 'resp_1', $in = 900, $out = 120) {
     return ['id' => $id, 'status' => 'completed', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => $text]]]], 'usage' => ['input_tokens' => $in, 'output_tokens' => $out]];
 }
-function ledger() { return array_map(function ($r) { return $r['data']; }, $GLOBALS['wpdb']->inserts); }
+/** The billed ledger rows written (2.9.0: every request has a row; these are the ones with tokens, as every row was before). */
+function ledger() {
+    return array_values(array_filter(array_map(function ($r) { return $r['data']; }, $GLOBALS['wpdb']->inserts), function ($d) { return $d['input_tokens'] > 0 || $d['output_tokens'] > 0; }));
+}
 
 // The box's requests.
 function check_start($post_id) { return cd_ajax('ajax_check', ['nonce' => 'n', 'post_id' => $post_id]); }
@@ -83,7 +88,7 @@ check(strpos($GLOBALS['cd_get_log'][0]['url'], 'https://api.openai.com/v1/respon
 check(meta(7, '_ogm_eqa_error') === null && meta(7, '_ogm_eqa_report') === null, 'typos part: old error cleared, no report yet');
 check(count($GLOBALS['cd_sched']) === 1 && $GLOBALS['cd_sched'][0]['hook'] === 'ogm_eqa_job_poll' && $GLOBALS['cd_sched'][0]['args'] === [7] && $GLOBALS['cd_sched'][0]['ts'] > time(), 'typos part: the job_poll backstop is scheduled');
 check(get_transient('ogm_eqa_typos_lock_7') === false, 'typos part: lock released when the request ends');
-check(meta(7, '_ogm_eqa_typos_run') === ['id' => $c['id'], 'done' => false], 'typos part: run recorded, not done while the job runs', json_encode(meta(7, '_ogm_eqa_typos_run')));
+check(bare(meta(7, '_ogm_eqa_typos_run')) === ['id' => $c['id'], 'done' => false], 'typos part: run recorded, not done while the job runs', json_encode(meta(7, '_ogm_eqa_typos_run')));
 
 // A second click while it runs: no paid request, not counted — it waits on the same job.
 $GLOBALS['cd_http_log'] = [];
@@ -125,7 +130,7 @@ check(count($GLOBALS['cd_sched']) === 1 && $GLOBALS['cd_sched'][0]['hook'] === '
 $GLOBALS['cd_sched'] = [];
 cd_get_reply(200, oai_done('{"issues":[]}', 'resp_2', 500, 20));
 cd_call('job_poll', 7);
-check(!$GLOBALS['cd_sched'] && meta(7, '_ogm_eqa_scan_job') === null && (int)meta(7, '_ogm_eqa_issue_count') === 0 && meta(7, '_ogm_eqa_last_scanned_gmt') && (int)meta(7, '_ogm_eqa_last_trigger_user_id') === 1 && meta(7, '_ogm_eqa_report') === 'No typos or grammar errors found.', 'backstop: finished → clean report stored, no more checks', (string)meta(7, '_ogm_eqa_report'));
+check(!$GLOBALS['cd_sched'] && meta(7, '_ogm_eqa_scan_job') === null && (int)meta(7, '_ogm_eqa_issue_count') === 0 && meta(7, '_ogm_eqa_last_scanned_gmt') && meta(7, '_ogm_eqa_last_trigger_user_id') === null && meta(7, '_ogm_eqa_report') === 'No typos or grammar errors found.', 'backstop: finished → clean report stored, no more checks (2.7.3: no user id kept)', (string)meta(7, '_ogm_eqa_report'));
 check(meta(7, '_ogm_eqa_typos_run')['done'] === true, 'backstop: the run is done');
 
 // New content while an older version is still being checked: stop the old job, start fresh.
@@ -143,7 +148,7 @@ $urls = array_column($GLOBALS['cd_http_log'], 'url');
 check($c2['start']['payload']['data']['parts']['typos'] === 'run', 'new content: the start decides run, not attach');
 check($urls[1] === 'https://api.openai.com/v1/responses/resp_old/cancel' && $urls[2] === 'https://api.openai.com/v1/responses' && meta(7, '_ogm_eqa_scan_job')['id'] === 'resp_new' && strpos(meta(7, '_ogm_eqa_scan_job')['text'], 'thier') !== false, 'new content: old job cancelled, new one started', json_encode($urls));
 check(count(ledger()) === 1 && ledger()[0]['input_tokens'] === 800, 'new content: what the cancelled job used is recorded');
-check(meta(7, '_ogm_eqa_typos_run') === ['id' => $c2['id'], 'done' => false], 'new content: the new check owns the run');
+check(bare(meta(7, '_ogm_eqa_typos_run')) === ['id' => $c2['id'], 'done' => false], 'new content: the new check owns the run');
 // …but the same content again just waits on the running job.
 $n = count($GLOBALS['cd_http_log']);
 check(check_start(7)['payload']['data']['parts']['typos'] === 'attach' && count($GLOBALS['cd_http_log']) === $n && meta(7, '_ogm_eqa_scan_job')['id'] === 'resp_new', 'same content: attaches, no new request');
@@ -244,8 +249,10 @@ cd_get_reply(200, running());
 cd_get_reply(200, oai_done($ISSUES));
 $t0 = microtime(true);
 $r = click_part('typos', 7)['part'];
-check($r['payload']['data']['pending'] === false && $r['payload']['data']['status'] === 'issues' && !$GLOBALS['cd_sched'] && microtime(true) - $t0 < 4, 'quick result: returned by the part itself, no backstop needed');
-check(cd_call('inline_wait', 'cron') === 0 && (function () { $GLOBALS['cd_filters'] = []; return cd_call('inline_wait', 'cron') === 20 && cd_call('inline_wait', 'typos') === 10 && cd_call('inline_wait', 'notes') === 10; })(), 'inline waits: 10 s for a part, 20 s for cron (well under a 40 s host limit)');
+// 2.7.3: the backstop is scheduled before the wait (a host may kill the request
+// during it); here it will find nothing left to do.
+check($r['payload']['data']['pending'] === false && $r['payload']['data']['status'] === 'issues' && count($GLOBALS['cd_sched']) === 1 && microtime(true) - $t0 < 4, 'quick result: returned by the part itself (the backstop finds nothing to do)');
+check(cd_call('inline_wait', 'notes') === 0 && (function () { $GLOBALS['cd_filters'] = []; return cd_call('inline_wait', 'typos') === 10 && cd_call('inline_wait', 'notes') === 10; })(), 'inline waits: 10 s for a part, well under a 40 s host limit (2.7.3: the backstop no longer waits)');
 
 /* --- models/accounts that refuse background mode fall back to a direct request --- */
 bg_reset();
@@ -468,7 +475,29 @@ $t = cd_call('acquire_post_lock', 'ogm_eqa_test_lock', 30);
 check(strlen($t) === 16 && ctype_xdigit($t), 'no check id: a random lock token');
 
 /* ============================================= request log (2.6.2) === */
-function rlog() { return get_option('ogm_eqa_request_log', []); }
+/**
+ * The request log as 2.6.2–2.8.0 kept it (newest first, the same keys),
+ * read from the ledger rows that say how a request went (2.9.0).
+ */
+function rlog() {
+    $n = function ($v) { return $v === null ? null : (int)$v; };
+    return array_map(function ($r) use ($n) {
+        return ['t' => strtotime($r['created_gmt'] . ' UTC'), 'post' => (int)$r['post_id'], 'part' => $r['kind'] === 'notes' ? 'notes' : 'typos', 'model' => $r['model'], 'effort' => $r['effort'],
+            'by' => $r['started_by'], 'uid' => (int)$r['user_id'], 'fp' => $r['fp'], 'took' => $n($r['took_secs']), 'waited' => $n($r['queued_secs']), 'oa' => $n($r['ai_secs']), 'tier' => $r['tier'],
+            'in' => (int)$r['input_tokens'], 'out' => (int)$r['output_tokens'], 'think' => $n($r['think_tokens']), 'end' => $r['outcome'],
+            'cost' => (int)$r['cost_micros'], 'provider' => $r['provider'], 'wait' => $r['wait_secs'] === null ? null : (float)$r['wait_secs']];
+    }, array_reverse(array_values(array_filter(cd_rows(), function ($r) { return $r['outcome'] !== ''; }))));
+}
+/** Write old-style log entries as rows (oldest last in $entries, as the option kept them). */
+function seed_log(array $entries) {
+    foreach (array_reverse($entries) as $e) {
+        $GLOBALS['wpdb']->insert('wp_ogm_eqa_costs', ['created_gmt' => gmdate('Y-m-d H:i:s', $e['t'] ?? time()), 'provider' => 'openai', 'model' => $e['model'] ?? '', 'post_id' => $e['post'] ?? 0,
+            'input_tokens' => $e['in'] ?? 0, 'output_tokens' => $e['out'] ?? 0, 'cost_micros' => 0, 'kind' => ($e['part'] ?? '') === 'notes' ? 'notes' : 'scan', 'effort' => $e['effort'] ?? '',
+            'outcome' => $e['end'] ?? '', 'started_by' => $e['by'] ?? '', 'user_id' => $e['uid'] ?? 0, 'fp' => $e['fp'] ?? '', 'tier' => $e['tier'] ?? '',
+            'think_tokens' => $e['think'] ?? null, 'took_secs' => $e['took'] ?? null, 'queued_secs' => $e['waited'] ?? null, 'ai_secs' => $e['oa'] ?? null]);
+    }
+    $GLOBALS['wpdb']->inserts = [];
+}
 function age_job($post_id, $key, $secs) { $j = meta($post_id, $key); $j['started'] = time() - $secs; $GLOBALS['cd_meta'][$post_id][$key] = $j; }
 
 // Who started a job, and what it sent.
@@ -555,7 +584,8 @@ cd_http_reply(200, ['id' => 'resp_n', 'status' => 'cancelled', 'usage' => ['inpu
 cd_http_reply(200, queued('resp_n2'));
 cd_get_reply(200, running('resp_n2'));
 click_part('notes', 42);
-check(count(rlog()) === 1 && rlog()[0]['end'] === 'replaced' && rlog()[0]['in'] === 700 && rlog()[0]['by'] === 'administrator', 'stopped for a newer version: logged as replaced', json_encode(rlog()));
+$rl = array_values(array_filter(rlog(), function ($e) { return $e['end'] !== 'completed'; }));
+check(count($rl) === 1 && $rl[0]['end'] === 'replaced' && $rl[0]['in'] === 700 && $rl[0]['by'] === 'administrator' && $rl[0]['cost'] > 0, 'stopped for a newer version: logged as replaced, its cost on the same row (2.9.0)', json_encode(rlog()));
 
 // Typo jobs are logged too (part typos), and the first job's origin is stored.
 started_job();
@@ -572,26 +602,26 @@ cd_get_reply(200, running('resp_2'));
 click_part('typos', 7);
 check(rlog()[0]['part'] === 'typos' && rlog()[0]['end'] === 'replaced', 'typo job for an older version: logged as replaced', json_encode(rlog()[0] ?? null));
 
-// Newest first, at most 50.
+// Newest first; the Costs page shows the newest 50 (2.9.0: every row is kept,
+// with its cost — the old option kept 50 and dropped the rest).
 notes_started();
 $old = [];
-for ($i = 0; $i < 50; $i++) $old[] = ['t' => $i, 'post' => 1, 'part' => 'typos', 'end' => 'completed'];
-update_option('ogm_eqa_request_log', $old);
+for ($i = 59; $i >= 0; $i--) $old[] = ['t' => 1763000000 + $i, 'post' => 1, 'part' => 'typos', 'end' => 'completed', 'fp' => sprintf('%012x', $i)];
+seed_log($old);
 cd_get_reply(200, oai_done($NOTES, 'resp_n'));
 check_status(42);
-check(count(rlog()) === 50 && rlog()[0]['post'] === 42 && rlog()[1]['t'] === 0 && rlog()[49]['t'] === 48, 'log: newest first, the oldest dropped past 50', count(rlog()) . ' ' . json_encode(end($GLOBALS['cd_options']['ogm_eqa_request_log'])));
-update_option('ogm_eqa_request_log', 'junk');
-notes_started();
-cd_get_reply(200, oai_done($NOTES, 'resp_n'));
-check_status(42);
-check(count(rlog()) === 1, 'log: a damaged option starts over');
+check(count(rlog()) === 61 && rlog()[0]['post'] === 42 && rlog()[1]['fp'] === sprintf('%012x', 59) && rlog()[60]['fp'] === sprintf('%012x', 0), 'log: newest first, nothing dropped', count(rlog()));
+ob_start(); cd_call('render_request_log'); $h = ob_get_clean();
+check(substr_count($h, '<tr>') === 51 && strpos($h, sprintf('%012x', 59)) !== false && strpos($h, sprintf('%012x', 11)) !== false && strpos($h, sprintf('%012x', 10)) === false, 'Costs page: the newest 50 listed', (string)substr_count($h, '<tr>'));
+$billed = array_values(array_filter(cd_rows(), function ($r) { return $r['outcome'] === ''; }));
+check(!$billed, 'every 2.9.0 row says how it went');
 
 // The Costs page lists them, escaped; editors never see it.
 bg_reset();
 notes_post();
 $GLOBALS['cd_posts'][42]->post_title = 'Council <script>x</script> & fees';
 $GLOBALS['cd_users'][5] = ['roles' => ['editor'], 'display_name' => 'Pat <b>Editor</b>'];
-update_option('ogm_eqa_request_log', [
+seed_log([
     ['t' => 1763000000, 'post' => 42, 'part' => 'notes', 'model' => 'gpt-6-sol', 'effort' => 'medium', 'by' => 'editor', 'uid' => 5, 'fp' => 'abcdef012345', 'took' => 303, 'waited' => 280, 'oa' => null, 'tier' => 'auto', 'in' => 1500, 'out' => 9303, 'think' => 9303, 'end' => 'stopped'],
     ['t' => 1763000000, 'post' => 42, 'part' => 'notes', 'model' => 'gpt-6-sol', 'effort' => 'medium', 'by' => 'administrator', 'uid' => 1, 'fp' => 'abcdef012345', 'took' => 15, 'waited' => 0, 'oa' => 12, 'tier' => 'default', 'in' => 1500, 'out' => 4283, 'think' => 3500, 'end' => 'completed'],
     ['t' => 1763000000, 'post' => 7, 'part' => 'typos', 'model' => 'gpt-6-luna', 'effort' => 'low', 'by' => '', 'uid' => 0, 'fp' => '', 'took' => 9, 'waited' => null, 'oa' => null, 'tier' => '', 'in' => 0, 'out' => 0, 'think' => 0, 'end' => 'lost'],
@@ -603,12 +633,20 @@ check(strpos($h, 'Pat &lt;b&gt;Editor&lt;/b&gt; (Editor)') !== false && strpos($
 check(strpos($h, '>4 min 40 s<') !== false && strpos($h, '>5 min 3 s<') !== false && strpos($h, '>15 s (12 s)<') !== false && strpos($h, '>0 s<') !== false, 'costs: waited and took in words, OpenAI\'s own time in brackets');
 check(strpos($h, '9,303 (9,303)') !== false && strpos($h, 'Stopped: too slow') !== false && strpos($h, '>auto<') !== false && substr_count($h, 'abcdef012345') === 2 && strpos($h, '>Lost<') !== false, 'costs: output (thinking), result, tier and fingerprint shown');
 check(strpos($h, 'post.php?post=42&action=edit') !== false && strpos($h, '>Typos<') !== false && strpos($h, '>Notes<') !== false, 'costs: rows link to the post and name the part');
-update_option('ogm_eqa_request_log', []);
+cd_sql(3);
 ob_start(); cd_call('render_request_log'); $h = ob_get_clean();
-check(strpos($h, 'No OpenAI requests recorded yet') !== false && strpos($h, '<table') === false, 'costs: an empty log says so');
+check(strpos($h, 'No AI requests recorded yet') !== false && strpos($h, '<table') === false, 'costs: an empty log says so');
+$GLOBALS['wpdb']->insert('wp_ogm_eqa_costs', ['created_gmt' => gmdate('Y-m-d H:i:s'), 'provider' => 'openai', 'model' => 'gpt-6-luna', 'post_id' => 42, 'input_tokens' => 900, 'output_tokens' => 120, 'cost_micros' => 150, 'kind' => 'scan']);
+ob_start(); cd_call('render_request_log'); $h = ob_get_clean();
+check(strpos($h, 'No AI requests recorded yet') !== false, 'costs: a row from before 2.9.0 (no outcome) isn\'t listed');
+update_option('ogm_eqa_db_version', '2');
+$GLOBALS['wpdb']->sql = [];
+ob_start(); cd_call('render_request_log'); $h = ob_get_clean();
+check(strpos($h, 'No AI requests recorded yet') !== false && $GLOBALS['wpdb']->sql === [], 'costs: before schema 3, nothing is asked of the table', json_encode($GLOBALS['wpdb']->sql));
+update_option('ogm_eqa_db_version', '3');
 if (!function_exists('add_query_arg')) { function add_query_arg(...$a) { return is_string($a[1] ?? null) ? $a[1] : ''; } }
 if (!function_exists('wp_die')) { function wp_die($m = '') { throw new Exception('wp_die: ' . $m); } }
-update_option('ogm_eqa_request_log', [['t' => 1763000000, 'post' => 42, 'part' => 'notes', 'model' => 'gpt-6-sol', 'effort' => 'medium', 'by' => 'editor', 'uid' => 5, 'fp' => 'abcdef012345', 'took' => 303, 'end' => 'stopped']]);
+seed_log([['t' => 1763000000, 'post' => 42, 'part' => 'notes', 'model' => 'gpt-6-sol', 'effort' => 'medium', 'by' => 'editor', 'uid' => 5, 'fp' => 'abcdef012345', 'took' => 303, 'end' => 'stopped']]);
 ob_start(); OGM_Editorial_QA::render_costs_page(); $h = ob_get_clean();
 check(strpos($h, 'Recent AI requests') !== false && strpos($h, 'abcdef012345') !== false && strpos($h, 'By model') < strpos($h, 'Recent AI requests'), 'costs page: the requests table, after the spend tables');
 $GLOBALS['cd_caps']['manage_options'] = false;
@@ -628,6 +666,7 @@ function queued_typos($age = 31) {
     cd_get_reply(200, queued());
     $c = click_part('typos', 7);
     $GLOBALS['q_start'] = post_body(0);
+    $GLOBALS['q_run_t'] = meta(7, '_ogm_eqa_typos_run')['t'] ?? null;
     age_job(7, '_ogm_eqa_scan_job', $age);
     $GLOBALS['cd_http_log'] = []; $GLOBALS['cd_get_log'] = []; $GLOBALS['cd_sched'] = [];
     return $c['id'];
@@ -673,7 +712,8 @@ $seen = $GLOBALS['q_seen'];
 check($urls === ['https://api.openai.com/v1/responses/resp_1/cancel', 'https://api.openai.com/v1/responses'], 'queued 31 s: cancelled, then sent directly', json_encode($urls));
 check(json_encode(post_body(1)) === json_encode(bare_start()) && !isset(post_body(1)['background']), 'sent again: exactly the same request, not in the background');
 check(($GLOBALS['cd_http_log'][1]['args']['timeout'] ?? null) === 45, 'sent again: the usual typo timeout', json_encode($GLOBALS['cd_http_log'][1]['args']['timeout'] ?? null));
-check($seen['job'] === null && $seen['run'] === ['id' => $id, 'done' => false] && $seen['pending'] === true, 'while it\'s out: the job is claimed, the run open, the box still shows it running', json_encode($seen));
+check($seen['job'] === null && bare($seen['run']) === ['id' => $id, 'done' => false] && $seen['pending'] === true, 'while it\'s out: the job is claimed, the run open, the box still shows it running', json_encode($seen));
+check(is_float($seen['run']['t'] ?? null) && $seen['run']['t'] === $GLOBALS['q_run_t'], 'while it\'s out (2.7.1): the run keeps its first start, so its time includes the queue', json_encode([$seen['run'], $GLOBALS['q_run_t'] ?? null]));
 check(is_array($seen['lock']) && $seen['lock']['v'] === $id && $seen['lock']['exp'] - time() >= 85 && $seen['lock']['exp'] - time() <= 86, 'while it\'s out: the part locked with the check id, for the request\'s length (56 s + 30)', json_encode($seen['lock']));
 check($d['pending'] === false && $d['status'] === 'issues' && meta(7, '_ogm_eqa_report') === "1. BODY: change 'teh' to 'the'" && meta(7, '_ogm_eqa_scanned_hash') === $job['hash'] && meta(7, '_ogm_eqa_typos_sig') === $job['sig'], 'the direct reply: guarded against the checked text and stored as the result', json_encode($d['status']));
 check(meta(7, '_ogm_eqa_typos_run') === ['id' => $id, 'done' => true] && get_transient('ogm_eqa_typos_lock_7') === false && meta(7, '_ogm_eqa_scan_job') === null && !$GLOBALS['cd_sched'], 'done: run closed, lock freed, nothing left to check');
@@ -681,6 +721,35 @@ check(count(ledger()) === 1 && ledger()[0]['input_tokens'] === 900 && ledger()[0
 $e0 = rlog()[0] ?? []; $e1 = rlog()[1] ?? [];
 check(count(rlog()) === 2 && $e0['end'] === 'direct' && $e0['part'] === 'typos' && $e0['in'] === 900 && $e0['out'] === 120 && $e0['think'] === null && $e0['waited'] === null && $e0['tier'] === '' && $e0['fp'] === $job['fp'] && $e0['by'] === 'administrator' && $e0['uid'] === 1 && $e0['model'] === 'gpt-6-luna' && $e0['effort'] === 'low' && $e0['took'] <= 1, 'log: the direct request, same fingerprint as the job', json_encode($e0));
 check($e1['end'] === 'resent' && $e1['took'] >= 31 && $e1['waited'] === null && $e1['out'] === 0, 'log: the job, as sent again', json_encode($e1));
+
+// One cron request with two posts' backstops due (2.7.0): WP-Cron runs them
+// all in one request, which still sends only one job again directly; the
+// other stays queued until its next backstop (a new request).
+queued_typos();
+scan_post7(['ID' => 8, 'post_title' => 'Another headline']);
+cd_http_reply(200, queued('resp_8'));
+cd_get_reply(200, queued('resp_8'));
+click_part('typos', 8);
+age_job(8, '_ogm_eqa_scan_job', 31);
+$GLOBALS['cd_http_log'] = []; $GLOBALS['cd_get_log'] = []; $GLOBALS['cd_sched'] = [];
+cd_get_reply(200, queued());
+cd_http_reply(200, cancelled());
+cd_http_reply(200, oai_done($ISSUES, 'resp_d'));
+cd_get_reply(200, queued('resp_8'));
+cd_call('job_poll', 7);
+cd_call('job_poll', 8);
+$urls = array_column($GLOBALS['cd_http_log'], 'url');
+check($urls === ['https://api.openai.com/v1/responses/resp_1/cancel', 'https://api.openai.com/v1/responses'], 'one cron request, two jobs left queued: only one is sent again directly', json_encode($urls));
+$again8 = array_values(array_filter($GLOBALS['cd_sched'], function ($e) { return $e['hook'] === 'ogm_eqa_job_poll' && $e['args'] === [8]; }));
+check(meta(7, '_ogm_eqa_report') === "1. BODY: change 'teh' to 'the'" && (meta(8, '_ogm_eqa_scan_job')['id'] ?? '') === 'resp_8' && count($again8) === 1, 'the first one\'s result stored; the other left queued, its backstop set again', json_encode($GLOBALS['cd_sched']));
+cd_new_request();
+$GLOBALS['cd_http_log'] = [];
+cd_get_reply(200, queued('resp_8'));
+cd_http_reply(200, cancelled('resp_8'));
+cd_http_reply(200, oai_done($ISSUES, 'resp_d8'));
+cd_call('job_poll', 8);
+$urls = array_column($GLOBALS['cd_http_log'], 'url');
+check($urls === ['https://api.openai.com/v1/responses/resp_8/cancel', 'https://api.openai.com/v1/responses'] && meta(8, '_ogm_eqa_scan_job') === null, 'its next backstop, a new request: sent again directly', json_encode($urls));
 
 // Not before 30 s; not once it has started; at exactly 30 s, yes.
 queued_typos(28);
@@ -707,7 +776,7 @@ $d = check_status(42)['payload']['data']['notes'];
 $GLOBALS['cd_on_http'] = null;
 check($d['status'] === 'done' && $d['count'] === 3 && $d['pending'] === false && meta(42, '_ogm_eqa_notes_job') === null, 'notes queued 31 s: sent again, notes shown', json_encode($d['status']));
 check(json_encode(post_body(1)) === json_encode(bare_start()) && ($GLOBALS['cd_http_log'][1]['args']['timeout'] ?? null) === 90, 'notes sent again: the same request, Medium\'s 90 s timeout');
-check($GLOBALS['q_seen']['pending'] === true && $GLOBALS['q_seen']['run'] === ['id' => $id, 'done' => false] && $GLOBALS['q_seen']['lock']['v'] === $id && $GLOBALS['q_seen']['lock']['exp'] - time() >= 130, 'notes: shown running while it\'s out, locked for 101 s + 30', json_encode($GLOBALS['q_seen']));
+check($GLOBALS['q_seen']['pending'] === true && bare($GLOBALS['q_seen']['run']) === ['id' => $id, 'done' => false] && $GLOBALS['q_seen']['lock']['v'] === $id && $GLOBALS['q_seen']['lock']['exp'] - time() >= 130, 'notes: shown running while it\'s out, locked for 101 s + 30', json_encode($GLOBALS['q_seen']));
 check(meta(42, '_ogm_eqa_notes_run') === ['id' => $id, 'done' => true] && get_transient('ogm_eqa_notes_lock_42') === false, 'notes: run closed, lock freed');
 check(count(ledger()) === 2 && ledger()[0]['input_tokens'] === 1500 && ledger()[0]['output_tokens'] === 0 && ledger()[1]['output_tokens'] === 700 && ledger()[1]['kind'] === 'notes' && ledger()[0]['kind'] === 'notes', 'notes: anything the cancelled job reported is billed, then the direct request', json_encode(ledger()));
 check(rlog()[0]['end'] === 'direct' && rlog()[0]['part'] === 'notes' && rlog()[0]['fp'] === $job['fp'] && rlog()[0]['out'] === 700 && rlog()[0]['effort'] === 'medium' && rlog()[1]['end'] === 'resent' && rlog()[1]['in'] === 1500, 'notes: logged as sent again, then direct', json_encode(rlog()));
@@ -837,7 +906,7 @@ check(cd_call('cutoff_message', '_ogm_eqa_notes_job', 180, false) === 'The AI wa
 // The Costs page names them.
 bg_reset();
 scan_post7();
-update_option('ogm_eqa_request_log', [
+seed_log([
     ['t' => 1763000000, 'post' => 7, 'part' => 'typos', 'model' => 'gpt-6-luna', 'effort' => 'low', 'by' => 'administrator', 'uid' => 1, 'fp' => '111111111111', 'took' => 4, 'waited' => null, 'oa' => null, 'tier' => '', 'in' => 900, 'out' => 120, 'think' => null, 'end' => 'direct'],
     ['t' => 1763000000, 'post' => 7, 'part' => 'typos', 'model' => 'gpt-6-luna', 'effort' => 'low', 'by' => 'administrator', 'uid' => 1, 'fp' => '111111111111', 'took' => 31, 'waited' => null, 'oa' => null, 'tier' => '', 'in' => 0, 'out' => 0, 'think' => 0, 'end' => 'resent'],
     ['t' => 1763000000, 'post' => 7, 'part' => 'notes', 'model' => 'gpt-6-luna', 'effort' => 'medium', 'by' => 'administrator', 'uid' => 1, 'fp' => '', 'took' => 40, 'waited' => null, 'oa' => null, 'tier' => '', 'in' => 0, 'out' => 0, 'think' => null, 'end' => 'direct_error'],
@@ -852,8 +921,216 @@ ob_start(); cd_call('render_request_log'); $h = ob_get_clean();
 check(strpos($h, 'sent again directly') === false, 'costs: no such sentence with the rescue off');
 unset($GLOBALS['cd_filters']['ogm_eqa_queue_max_wait']);
 
+/* =========================== 2.7.1: check times, for the progress bar === */
+/** The kept times as 2.7.1–2.8.0 listed them (newest first), read from the rows with one (2.9.0). */
+function timings() {
+    $all = ['typos' => [], 'notes' => []];
+    foreach (array_reverse(cd_rows()) as $r) {
+        if ($r['wait_secs'] !== null) $all[$r['kind'] === 'notes' ? 'notes' : 'typos'][] = ['m' => $r['model'], 'e' => $r['effort'], 's' => (float)$r['wait_secs']];
+    }
+    return $all;
+}
+function no_timings() {} // 2.9.0: a fresh table has none (bg_reset())
+/** A finished request's row with a time, as a check writes one. */
+function seed_time($part, $secs, $m = 'gpt-6-luna', $e = 'low') {
+    $GLOBALS['wpdb']->insert('wp_ogm_eqa_costs', ['created_gmt' => gmdate('Y-m-d H:i:s'), 'provider' => 'openai', 'model' => $m, 'post_id' => 7, 'input_tokens' => 900, 'output_tokens' => 120,
+        'cost_micros' => 150, 'kind' => $part === 'notes' ? 'notes' : 'scan', 'effort' => $e, 'outcome' => 'completed', 'wait_secs' => (float)$secs]);
+}
+function backstop_flag() { return (new ReflectionProperty('OGM_Editorial_QA', 'backstop'))->getValue(); }
+
+// A typo job the page's status check finishes: its time kept, with model and effort.
+bg_reset(); no_timings(); scan_post7();
+$eff_t = cd_call('request_effort', OGM_Editorial_QA::settings(), 'scan')['effort'];
+$eff_n = cd_call('request_effort', OGM_Editorial_QA::settings(), 'notes')['effort'];
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+$c = click_part('typos', 7);
+$run = meta(7, '_ogm_eqa_typos_run');
+check(is_float($run['t'] ?? null) && abs($run['t'] - microtime(true)) < 5 && $run['id'] === $c['id'] && $run['done'] === false, 'times: the part\'s run notes when it started', json_encode($run));
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run']['t'] = microtime(true) - 6.5;
+cd_get_reply(200, oai_done($ISSUES));
+check_status(7);
+$tm = timings()['typos'];
+check(count($tm) === 1 && $tm[0]['m'] === 'gpt-6-luna' && $tm[0]['e'] === $eff_t && abs($tm[0]['s'] - 6.5) < 0.3 && timings()['notes'] === [],
+    'times: a result the page picked up → its seconds kept on its row, with model and effort', json_encode(timings()));
+check(meta(7, '_ogm_eqa_typos_run') === ['id' => $c['id'], 'done' => true], 'times: the closed run drops its start');
+
+// The cron backstop finished it (the page had left): not kept.
+bg_reset(); no_timings(); scan_post7();
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+click_part('typos', 7);
+cd_get_reply(200, oai_done($ISSUES));
+OGM_Editorial_QA::job_poll(7);
+check(strpos((string)meta(7, '_ogm_eqa_report'), 'teh') !== false && timings()['typos'] === [] && backstop_flag() === false, 'times: a result the backstop stored isn\'t kept (no one was waiting); the flag is cleared after', json_encode(timings()));
+
+// A failed check: not kept.
+bg_reset(); no_timings(); scan_post7();
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+click_part('typos', 7);
+cd_get_reply(200, ['id' => 'resp_1', 'status' => 'failed', 'error' => ['code' => 'server_error', 'message' => 'The server had an error.'], 'output' => [], 'usage' => null]);
+check_status(7);
+check((string)meta(7, '_ogm_eqa_error') !== '' && timings()['typos'] === [], 'times: a failed check isn\'t kept');
+
+// A check that joined a job already running: timed from the job's start.
+bg_reset(); no_timings(); scan_post7();
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+click_part('typos', 7);
+age_job(7, '_ogm_eqa_scan_job', 9);
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run'] = ['id' => str_repeat('f', 32), 'done' => true]; // the joining check's run, closed at once
+cd_get_reply(200, oai_done($ISSUES));
+check_status(7);
+check(count(timings()['typos']) === 1 && abs(timings()['typos'][0]['s'] - 9) <= 1.5, 'times: a joined job → timed from when the job started', json_encode(timings()));
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run'] = ['id' => str_repeat('e', 32), 'done' => false, 't' => microtime(true) - 2];
+$t0 = cd_call('run_started', 7, 'typos', ['check_id' => str_repeat('d', 32), 'started' => time() - 30]);
+check(abs($t0 - (time() - 30)) < 1, 'times: another check\'s open run doesn\'t lend its start — the job\'s is used', $t0);
+
+// Notes: kept apart, with the notes effort.
+notes_started(); no_timings();
+$GLOBALS['cd_meta'][42]['_ogm_eqa_notes_run']['t'] = microtime(true) - 21;
+cd_get_reply(200, oai_done($NOTES, 'resp_n', 1500, 400));
+check_status(42);
+$tn = timings()['notes'];
+check(count($tn) === 1 && $tn[0]['e'] === $eff_n && abs($tn[0]['s'] - 21) < 0.3 && timings()['typos'] === [], 'times: notes kept on their own list, with their effort', json_encode(timings()));
+
+// A direct request (no background): timed too.
+bg_reset(); no_timings(); scan_post7();
+$GLOBALS['cd_filters']['ogm_eqa_background'] = function ($on) { return false; };
+cd_http_reply(200, oai_done($ISSUES), 1200);
+click_part('typos', 7);
+unset($GLOBALS['cd_filters']['ogm_eqa_background']);
+check(count(timings()['typos']) === 1 && timings()['typos'][0]['s'] >= 1.1 && timings()['typos'][0]['s'] < 5, 'times: a direct request\'s time kept', json_encode(timings()));
+
+// Review fix: a job picked up long after OpenAI finished it (the page left and
+// came back) keeps no time; one a waiting page picks up does.
+bg_reset(); no_timings(); scan_post7();
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+click_part('typos', 7);
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run']['t'] = microtime(true) - 1500;
+age_job(7, '_ogm_eqa_scan_job', 1500);
+$late = oai_done($ISSUES); $late['created_at'] = time() - 1500; $late['completed_at'] = time() - 1484;
+cd_get_reply(200, $late);
+check_status(7);
+check(strpos((string)meta(7, '_ogm_eqa_report'), 'teh') !== false && timings()['typos'] === [] && (rlog()[0]['oa'] ?? null) === 16, 'times (review fix): a typo job picked up 25 minutes after OpenAI finished it in 16 s → result stored and logged, time not kept', json_encode(timings()));
+bg_reset(); no_timings(); scan_post7();
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+click_part('typos', 7);
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run']['t'] = microtime(true) - 20;
+age_job(7, '_ogm_eqa_scan_job', 20);
+$prompt = oai_done($ISSUES); $prompt['created_at'] = time() - 20; $prompt['completed_at'] = time() - 4;
+cd_get_reply(200, $prompt);
+check_status(7);
+check(count(timings()['typos']) === 1 && abs(timings()['typos'][0]['s'] - 20) < 1, 'times: …picked up 4 s after OpenAI finished it (16 s) → its 20 s kept', json_encode(timings()));
+notes_started(); no_timings();
+$GLOBALS['cd_meta'][42]['_ogm_eqa_notes_run']['t'] = microtime(true) - 900;
+$late = oai_done($NOTES, 'resp_n', 1500, 400); $late['created_at'] = time() - 900; $late['completed_at'] = time() - 879;
+cd_get_reply(200, $late);
+check_status(42);
+check(!empty(meta(42, '_ogm_eqa_notes')) && timings()['notes'] === [], 'times (review fix): notes picked up 15 minutes after OpenAI finished them → stored, time not kept', json_encode(timings()));
+
+// Only the newest 20 count; nothing out of all reason; nothing without a start.
+bg_reset();
+$s = OGM_Editorial_QA::settings();
+for ($i = 1; $i <= 25; $i++) seed_time('typos', $i, 'gpt-6-luna', $eff_t);
+check(cd_call('usual_times', $s)['typos'] === ['typical' => 15.5, 'expect' => 20.3], 'usual: from the newest 20 times only (2.9.0: every row is kept)', json_encode(cd_call('usual_times', $s)));
+check(abs(cd_call('wait_secs', 7, 'typos', ['check_id' => '', 'started' => time() - 25], null) - 25) <= 1.5, 'times: seconds since the job started');
+check(cd_call('wait_secs', 7, 'typos', ['check_id' => '', 'started' => time() - 7200], null) === null && cd_call('wait_secs', 7, 'typos', ['check_id' => ''], null) === null, 'times: two hours, or no start known → not kept');
+check(cd_call('wait_secs', 7, 'typos', ['check_id' => '', 'started' => time() - 40], 9) === null && abs(cd_call('wait_secs', 7, 'typos', ['check_id' => '', 'started' => time() - 38], 9) - 38) <= 1.5, 'times: over 30 s past OpenAI\'s own time → not kept');
+
+// The usual time: with the current model and effort only, once there are 3.
+bg_reset();
+$s = OGM_Editorial_QA::settings();
+foreach ([[2], [4], [100, 'gpt-other'], [100, 'gpt-6-luna', 'xhigh']] as $a) seed_time('typos', $a[0], $a[1] ?? 'gpt-6-luna', $a[2] ?? $eff_t);
+seed_time('notes', 3, 'gpt-6-luna', $eff_t === $eff_n ? 'xhigh' : $eff_t); seed_time('notes', 3, 'gpt-6-luna', $eff_t === $eff_n ? 'xhigh' : $eff_t); seed_time('notes', 3, 'gpt-6-luna', $eff_t === $eff_n ? 'xhigh' : $eff_t);
+check(cd_call('usual_times', $s) === ['typos' => null, 'notes' => null], 'usual: none until 3 checks with this part, model and effort (other parts\', models\' and efforts\' don\'t count)', json_encode(cd_call('usual_times', $s)));
+seed_time('typos', 3, 'gpt-6-luna', $eff_t);
+check(cd_call('usual_times', $s)['typos'] === ['typical' => 3.0, 'expect' => 3.5], 'usual: 3 checks → median and 75th percentile', json_encode(cd_call('usual_times', $s)));
+$GLOBALS['wpdb']->insert('wp_ogm_eqa_costs', ['created_gmt' => gmdate('Y-m-d H:i:s'), 'provider' => 'openai', 'model' => 'gpt-6-luna', 'post_id' => 7, 'input_tokens' => 0, 'output_tokens' => 0, 'kind' => 'scan', 'effort' => $eff_t, 'outcome' => 'lost']);
+check(cd_call('usual_times', $s)['typos'] === ['typical' => 3.0, 'expect' => 3.5], 'usual: a row with no time doesn\'t count');
+update_option('ogm_eqa_db_version', '2');
+check(cd_call('usual_times', $s) === ['typos' => null, 'notes' => null], 'usual: none before the table has its 2.9.0 columns');
+update_option('ogm_eqa_db_version', '3');
+bg_reset();
+$live = [8, 13, 13, 17, 19, 20, 20, 23, 23, 24, 25, 26, 26, 26, 27, 28, 29, 36, 37, 47];
+shuffle($live);
+foreach ($live as $v) seed_time('notes', $v, 'gpt-6-luna', $eff_n);
+check(cd_call('usual_times', $s)['notes'] === ['typical' => 24.5, 'expect' => 27.3], 'usual: 20 notes times → 24.5 s usually, the bar aiming at 27.3 s', json_encode(cd_call('usual_times', $s)));
+update_option('ogm_eqa_settings', ['openai_model' => 'gpt-6-sol'] + get_option('ogm_eqa_settings'));
+check(cd_call('usual_times', OGM_Editorial_QA::settings())['notes'] === null, 'usual: a new model starts from nothing');
+
+// A site that never kept times (before 2.7.1) gets them from its request log
+// when 2.9.0 moves it into the table (migrate_request_records()), as 2.7.2
+// started them: each finished OpenAI job's wait from sending to collecting.
+bg_reset();
+$le = function ($part, $end, $oa, $took, $model = 'gpt-6-luna', $effort = 'low') { return ['t' => 1763000000, 'post' => 7, 'part' => $part, 'model' => $model, 'effort' => $effort, 'by' => 'administrator', 'uid' => 1, 'fp' => '', 'took' => $took, 'waited' => 1, 'oa' => $oa, 'tier' => '', 'in' => 1, 'out' => 1, 'think' => 0, 'end' => $end]; };
+update_option('ogm_eqa_request_log', [
+    $le('typos', 'completed', 3, 5),
+    $le('notes', 'completed', 21, 23, 'gpt-6-luna', 'medium'),
+    $le('typos', 'completed', null, 4),                        // no OpenAI time: a late pickup can't be told
+    $le('typos', 'direct', null, 3),
+    $le('notes', 'stopped', null, 180),
+    $le('notes', 'completed', 18, 357, 'gpt-6-luna', 'medium'), // collected 5 min 39 s after OpenAI finished
+    $le('typos', 'completed', 2, null),                        // no wait recorded
+    $le('notes', 'completed', 19, 49, 'gpt-6-luna', 'medium'),  // 30 s past OpenAI's time: kept
+    $le('notes', 'completed', 19, 50, 'gpt-6-luna', 'medium'),  // 31 s past: not
+    $le('typos', 'completed', 4, 4),
+]);
+cd_call('migrate_request_records');
+$tm = timings();
+check($tm === ['typos' => [['m' => 'gpt-6-luna', 'e' => 'low', 's' => 5.0], ['m' => 'gpt-6-luna', 'e' => 'low', 's' => 4.0]], 'notes' => [['m' => 'gpt-6-luna', 'e' => 'medium', 's' => 23.0], ['m' => 'gpt-6-luna', 'e' => 'medium', 's' => 49.0]]]
+    && get_option('ogm_eqa_request_log', 'gone') === 'gone' && count(rlog()) === 10,
+    'times, from the log (2.9.0, as 2.7.2): each finished job\'s wait from sending to collecting, newest first; no OpenAI time, no wait, or collected over 30 s after OpenAI finished → left out', json_encode($tm));
+update_option('ogm_eqa_request_log', [$le('typos', 'completed', 50, 50)]);
+update_option('ogm_eqa_timings', ['typos' => [], 'notes' => []]);
+cd_call('migrate_request_records');
+check(timings() === $tm && count(rlog()) === 11, 'times: a site that kept times (even none) takes none from its log');
+
+// A live site's last 50 requests (2.7.2): OpenAI took 2–3 s on each typo
+// check, writers waited 2–5 s; 17 of 26 notes were collected minutes after
+// OpenAI finished. 2.7.1 started the bar at 3 / 3 s for typos.
+bg_reset();
+$typos = [[5, 2], [2, 2], [5, 3], [5, 2], [2, 2], [4, 3], [3, 2], [5, 3], [5, 3], [5, 3], [4, 3], [4, 3], [3, 2], [5, 3], [5, 3], [5, 3], [4, 3], [4, 3], [5, 3], [2, 3], [5, 3], [3, 2], [2, 2], [2, 2]];
+$notes = [[109, 21], [357, 18], [19, 19], [164, 21], [245, 26], [19, 19], [23, 20], [23, 21], [198, 25], [124, 21], [16, 15], [373, 15], [72, 24], [308, 17], [574, 19], [591, 24], [21, 18], [12, 12], [13, 11], [121, 24], [155, 18], [173, 18], [188, 18], [19, 16], [96, 18], [121, 29]];
+$log = [];
+foreach ($typos as $i => $p) {
+    $log[] = $le('typos', 'completed', $p[1], $p[0], 'gpt-6-luna', $eff_t);
+    if (isset($notes[$i])) $log[] = $le('notes', 'completed', $notes[$i][1], $notes[$i][0], 'gpt-6-luna', $eff_n);
+}
+foreach (array_slice($notes, count($typos)) as $p) $log[] = $le('notes', 'completed', $p[1], $p[0], 'gpt-6-luna', $eff_n);
+update_option('ogm_eqa_request_log', array_slice($log, 0, 50));
+cd_call('migrate_request_records');
+$u = cd_call('usual_times', OGM_Editorial_QA::settings());
+check($u === ['typos' => ['typical' => 4.5, 'expect' => 5.0], 'notes' => ['typical' => 19.0, 'expect' => 21.0]] && count(timings()['typos']) === 24 && count(timings()['notes']) === 9,
+    'a live site\'s log (2.7.2): typos usually 4.5 s from the newest 20, the bar aiming at 5 s (not 3); notes 19 / 21 s from the 9 collected on time', json_encode([$u, count(timings()['typos']), count(timings()['notes'])]));
+
+// The box: data-usual, data-since while a part runs, and both in replies.
+bg_reset(); no_timings(); scan_post7();
+foreach ([2, 4, 3] as $v) seed_time('typos', $v, 'gpt-6-luna', $eff_t);
+cd_http_reply(200, queued());
+cd_get_reply(200, running());
+$c = click_part('typos', 7);
+check(($c['start']['payload']['data']['state']['usual']['typos'] ?? null) === ['typical' => 3.0, 'expect' => 3.5], 'box: the start reply carries the usual times', json_encode($c['start']['payload']['data']['state']['usual'] ?? null));
+age_job(7, '_ogm_eqa_scan_job', 12);
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run']['t'] = microtime(true) - 12;
+$ps = cd_call('part_state', 7, 'typos');
+check($ps['pending'] === true && $ps['since'] === 12, 'box: a running part says how long it\'s been at it', json_encode($ps['since']));
+$h = box_html(7);
+check(strpos($h, 'data-usual="' . esc_attr(json_encode(['typos' => ['typical' => 3.0, 'expect' => 3.5], 'notes' => null])) . '"') !== false && strpos($h, 'data-pending="1" data-since="12"') !== false, 'box: data-usual on the box, data-since on the running section', $h);
+cd_get_reply(200, oai_done($ISSUES));
+$st = check_status(7)['payload']['data'];
+check($st['typos']['pending'] === false && $st['typos']['since'] === null && isset($st['usual']['typos']['expect']) && strpos(box_html(7), 'data-since') === false, 'box: done → no since, no data-since', json_encode($st['typos']['since']));
+// A direct run (no background job): its own start.
+bg_reset(); scan_post7();
+$GLOBALS['cd_meta'][7]['_ogm_eqa_typos_run'] = ['id' => str_repeat('c', 32), 'done' => false, 't' => microtime(true) - 7];
+check(cd_call('part_elapsed', 7, 'typos') === 7, 'box: a direct run (no job) → seconds since its own start', cd_call('part_elapsed', 7, 'typos'));
+
 /* ============================================================ uninstall === */
 $u = file_get_contents(dirname(__DIR__, 2) . '/uninstall.php');
+check(strpos($u, "delete_option('ogm_eqa_timings')") !== false, 'uninstall (2.7.1): the kept check times removed (2.9.0: left only where never moved)');
 check(strpos($u, "'_ogm_eqa_notes_job'") !== false && strpos($u, "'_ogm_eqa_scan_job'") !== false && strpos($u, "'ogm_eqa_job_poll'") !== false && strpos($u, "'ogm_eqa_scan_poll'") !== false && strpos($u, "'fin_'") !== false && strpos($u, "'no_bg_'") !== false && strpos($u, "'typos_lock_'") !== false, 'uninstall: job meta, backstop events and job transients removed');
 check(strpos($u, "delete_option('ogm_eqa_request_log')") !== false && strpos($u, "'run_'") !== false, 'uninstall (2.6.2): the request log and seen-running marks removed');
 

@@ -45,21 +45,17 @@ check(count(polls()) === 2, 'AS: a still-running job gets its next check even wh
 cd_call('schedule_job_poll', 7);
 check(count(polls()) === 2, 'AS: no duplicate check outside the backstop itself');
 
-/* --- 2.0.0 upgrade: the automatic scans are unscheduled in Action Scheduler too --- */
+/* --- 2.9.0: 2.0.0's upgrade steps are gone — a 1.x site's old scan actions are left (nothing handles them; uninstall removes them) --- */
 cd_reset();
 $GLOBALS['as'] = [
     ['ts' => time() + 5, 'hook' => 'ogm_eqa_scan_post', 'args' => ['post_id' => 3, 'user_id' => 0, 'force' => 0], 'group' => 'ogm_editorial_qa'],
-    ['ts' => time() + 60, 'hook' => 'ogm_eqa_scan_poll', 'args' => ['post_id' => 4], 'group' => 'ogm_editorial_qa'],
 ];
 update_option('ogm_eqa_db_version', '2');
+update_option('ogm_eqa_version', '1.15.0');
 update_option('ogm_eqa_settings', ['provider' => 'openai', 'notes_enabled' => 1]);
-$GLOBALS['wpdb']->col = ['4'];
 set_transient('ogm_eqa_db_retry', 1, 3600); // the ledger step isn't under test here
 cd_call('maybe_upgrade');
-$hooks = array_column($GLOBALS['as'], 'hook');
-check(!in_array('ogm_eqa_scan_post', $hooks, true) && !in_array('ogm_eqa_scan_poll', $hooks, true), 'upgrade: old scan actions cancelled', json_encode($hooks));
-check(array_column($GLOBALS['as_cancelled'], 0) === ['ogm_eqa_scan_post', 'ogm_eqa_scan_poll'] && $GLOBALS['as_cancelled'][0][1] === [] && $GLOBALS['as_cancelled'][0][2] === '', 'upgrade: cancelled by hook alone (every args, every group)', json_encode($GLOBALS['as_cancelled']));
-check(count(polls()) === 1 && polls()[0]['args'] === ['post_id' => 4], 'upgrade: the post with a running job gets a backstop check');
-check(get_option('ogm_eqa_version') === OGM_EQA_VERSION && get_option('ogm_eqa_notes_off_default') === false, 'upgrade: version recorded; notes choice kept');
+check(array_column($GLOBALS['as'], 'hook') === ['ogm_eqa_scan_post'] && !$GLOBALS['as_cancelled'] && !polls(), 'upgrade from 1.x: Action Scheduler untouched (2.0.0 steps removed in 2.9.0)', json_encode($GLOBALS['as_cancelled']));
+check(get_option('ogm_eqa_version') === OGM_EQA_VERSION, 'upgrade: version recorded');
 
 cd_done('background_as_test');

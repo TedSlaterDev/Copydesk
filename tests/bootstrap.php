@@ -8,7 +8,7 @@
  */
 
 error_reporting(E_ALL);
-define('ABSPATH', sys_get_temp_dir() . '/copydesk-fake-wp/');
+define('ABSPATH', __DIR__ . '/fixtures/wp/'); // wp-admin/includes/upgrade.php: a dbDelta() stand-in (2.9.0)
 define('DAY_IN_SECONDS', 86400);
 define('HOUR_IN_SECONDS', 3600);
 define('MINUTE_IN_SECONDS', 60);
@@ -31,6 +31,7 @@ $GLOBALS['cd_unscheduled'] = []; // hooks passed to wp_unschedule_hook()
 function is_admin() { return false; }
 function add_action() {}
 function add_filter() {}
+function remove_filter() { return false; }
 function register_activation_hook() {}
 function apply_filters($hook, $value, ...$args) {
     return isset($GLOBALS['cd_filters'][$hook]) ? $GLOBALS['cd_filters'][$hook]($value, ...$args) : $value;
@@ -50,7 +51,14 @@ function get_option($k, $d = false) {
     return $d;
 }
 function update_option($k, $v) { $GLOBALS['cd_options'][$k] = $v; return true; }
-function delete_option($k) { unset($GLOBALS['cd_options'][$k]); return true; }
+// Like WP: true only for the call that removed it. $GLOBALS['cd_before_delete_option']($k)
+// runs first (2.9.1: another request deleting it in between).
+function delete_option($k) {
+    if (!empty($GLOBALS['cd_before_delete_option'])) ($GLOBALS['cd_before_delete_option'])($k);
+    if (!array_key_exists($k, $GLOBALS['cd_options'])) return false;
+    unset($GLOBALS['cd_options'][$k]);
+    return true;
+}
 function wp_parse_args($a, $d = []) { return array_merge($d, (array)$a); }
 
 function wp_cache_delete($k, $g = '') { return true; }
@@ -81,6 +89,7 @@ function esc_html($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8',
 function esc_attr($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function esc_textarea($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8'); }
 function esc_url($s) { return (string)$s; }
+function number_format_i18n($n, $d = 0) { return number_format((float)$n, (int)$d); } // 2.8.0: the "first N words" lines
 function admin_url($p = '') { return 'https://example.test/wp-admin/' . $p; }
 function current_time($t) { return gmdate('Y-m-d H:i:s'); }
 function wp_date($fmt, $ts = null) { return gmdate($fmt, $ts ?? time()); }
@@ -130,7 +139,7 @@ function cd_ajax($method, array $post) {
 // ------------------------------------------------------------ post + meta ---
 class WP_Post {
     public $ID; public $post_title = ''; public $post_content = ''; public $post_type = 'post';
-    public $post_password = ''; public $post_status = 'draft';
+    public $post_password = ''; public $post_status = 'draft'; public $post_author = 0;
     public function __construct(array $a) { foreach ($a as $k => $v) $this->$k = $v; }
 }
 function cd_add_post(array $a) { $p = new WP_Post($a); $GLOBALS['cd_posts'][$p->ID] = $p; return $p; }
@@ -189,15 +198,100 @@ class CD_Fake_WPDB {
     public $col_sql = [];  // every get_col() query
     public $postmeta = 'wp_postmeta';
     public $last_error = '';
-    public function get_col($q) { $this->col_sql[] = $q; return $this->col; }
-    public function insert($table, $data, $fmt = null) { $this->inserts[] = ['table' => $table, 'data' => $data]; return 1; }
-    public function prepare($q, ...$a) { return $q; }
-    public function get_var($q) { return $this->month_spend; }
-    public function get_results($q, $o = null) { return []; }
+    public $insert_id = 0;
+    /**
+     * 2.9.0: cd_sql() backs the cost table with in-memory SQLite, so a suite
+     * can read back what the plugin wrote (the request log, the usual times,
+     * the migration). Off, every read returns the stubs above, as before.
+     */
+    public $pdo = null;
+    public $sql = [];      // every query run in SQLite
+    public function get_col($q) {
+        if (!$this->pdo) { $this->col_sql[] = $q; return $this->col; }
+        if (preg_match('/^SHOW COLUMNS FROM `?(\w+)`?/i', $q, $m)) {
+            return array_map(function ($r) { return $r['name']; }, $this->run("PRAGMA table_info({$m[1]})")->fetchAll(PDO::FETCH_ASSOC));
+        }
+        return $this->run($q)->fetchAll(PDO::FETCH_COLUMN, 0);
+    }
+    public function insert($table, $data, $fmt = null) {
+        $this->inserts[] = ['table' => $table, 'data' => $data, 'fmt' => $fmt];
+        if (!$this->pdo) return 1;
+        $cols = array_keys($data);
+        $st = $this->pdo->prepare('INSERT INTO ' . $table . ' (' . implode(', ', $cols) . ') VALUES (' . implode(', ', array_fill(0, count($cols), '?')) . ')');
+        try { $st->execute(array_values($data)); } catch (PDOException $e) { $this->last_error = $e->getMessage(); return false; }
+        $this->insert_id = (int)$this->pdo->lastInsertId();
+        return 1;
+    }
+    public function update($table, $data, $where, $fmt = null, $wfmt = null) {
+        if (!$this->pdo) return 1;
+        $set = implode(', ', array_map(function ($k) { return "$k = ?"; }, array_keys($data)));
+        $w   = implode(' AND ', array_map(function ($k) { return "$k = ?"; }, array_keys($where)));
+        $this->sql[] = "UPDATE $table SET $set WHERE $w";
+        $st = $this->pdo->prepare("UPDATE $table SET $set WHERE $w");
+        $st->execute(array_merge(array_values($data), array_values($where)));
+        return $st->rowCount();
+    }
+    public function prepare($q, ...$a) {
+        if (!$this->pdo) return $q;
+        if (count($a) === 1 && is_array($a[0])) $a = $a[0];
+        $i = 0;
+        return preg_replace_callback('/%%|%[dfs]/', function ($m) use (&$i, $a) {
+            if ($m[0] === '%%') return '%';
+            $v = $a[$i++] ?? null;
+            if ($m[0] === '%d') return (string)(int)$v;
+            if ($m[0] === '%f') return (string)(float)$v;
+            return $this->pdo->quote((string)$v);
+        }, $q);
+    }
+    public function get_var($q) {
+        if (!$this->pdo) return $this->month_spend;
+        if (preg_match("/^SHOW TABLES LIKE '(.*)'$/i", $q, $m)) {
+            return $this->run('SELECT name FROM sqlite_master WHERE type = \'table\' AND name = ' . $this->pdo->quote($m[1]))->fetchColumn() ?: null;
+        }
+        $v = $this->run($q)->fetchColumn();
+        // A budget test's spend from rows it didn't write.
+        if (stripos($q, 'SUM(cost_micros)') !== false) $v = (int)$v + (int)$this->month_spend;
+        return $v === false ? null : $v;
+    }
+    public function get_results($q, $o = null) {
+        if (!$this->pdo) return [];
+        $rows = $this->run($q)->fetchAll(PDO::FETCH_ASSOC);
+        return $o === ARRAY_A ? $rows : array_map(function ($r) { return (object)$r; }, $rows);
+    }
+    public function query($q) { if (!$this->pdo) return 0; return $this->run($q)->rowCount(); }
     public function get_charset_collate() { return ''; }
     public function esc_like($s) { return $s; }
+    private function run($q) { $this->sql[] = $q; return $this->pdo->query($q); }
 }
 $GLOBALS['wpdb'] = new CD_Fake_WPDB();
+
+/**
+ * 2.9.0: back the cost table with in-memory SQLite (see CD_Fake_WPDB), at
+ * schema $level: 3 = 2.9.0's columns, 2 = up to `kind`, 1 = the first ones.
+ * Records the matching ogm_eqa_db_version (cd_reset() clears options: call
+ * it after). Rows go with the next cd_sql() call.
+ */
+function cd_sql($level = 3) {
+    $db = $GLOBALS['wpdb'];
+    $db->pdo = new PDO('sqlite::memory:');
+    $db->pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $db->pdo->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, true); // as MySQL returns them
+    $cols = ['id INTEGER PRIMARY KEY AUTOINCREMENT', "created_gmt TEXT NOT NULL", "provider TEXT NOT NULL DEFAULT ''", "model TEXT NOT NULL DEFAULT ''",
+             'post_id INTEGER NOT NULL DEFAULT 0', 'input_tokens INTEGER NOT NULL DEFAULT 0', 'output_tokens INTEGER NOT NULL DEFAULT 0', 'cost_micros INTEGER DEFAULT NULL'];
+    if ($level >= 2) $cols[] = "kind TEXT NOT NULL DEFAULT 'scan'";
+    if ($level >= 3) {
+        array_push($cols, "effort TEXT NOT NULL DEFAULT ''", "outcome TEXT NOT NULL DEFAULT ''", "started_by TEXT NOT NULL DEFAULT ''", 'user_id INTEGER NOT NULL DEFAULT 0',
+            "fp TEXT NOT NULL DEFAULT ''", "tier TEXT NOT NULL DEFAULT ''", 'think_tokens INTEGER DEFAULT NULL', 'took_secs INTEGER DEFAULT NULL',
+            'queued_secs INTEGER DEFAULT NULL', 'ai_secs INTEGER DEFAULT NULL', 'wait_secs REAL DEFAULT NULL');
+    }
+    $db->pdo->exec('CREATE TABLE wp_ogm_eqa_costs (' . implode(', ', $cols) . ')');
+    update_option('ogm_eqa_db_version', (string)$level);
+}
+
+/** Every row of the cost table, oldest first (cd_sql() mode). */
+function cd_rows() {
+    return $GLOBALS['wpdb']->pdo->query('SELECT * FROM wp_ogm_eqa_costs ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+}
 
 require getenv('CD_SRC') ?: dirname(__DIR__) . '/copydesk.php'; // CD_SRC: a mutated copy (mutation testing)
 
@@ -234,9 +328,23 @@ function cd_reset() {
     $GLOBALS['cd_transients'] = []; $GLOBALS['cd_http'] = []; $GLOBALS['cd_http_log'] = [];
     $GLOBALS['cd_caps'] = ['edit_post' => true, 'edit_others_posts' => true, 'manage_options' => true];
     $GLOBALS['cd_filters'] = cd_default_filters(); $GLOBALS['cd_nonce_ok'] = true; $_POST = [];
+    $GLOBALS['cd_before_delete_option'] = null;
     $GLOBALS['cd_on_http'] = null; $GLOBALS['cd_meta_utf8mb3'] = false; $GLOBALS['cd_meta_refuse_all'] = false; $GLOBALS['cd_meta_refuse_keys'] = [];
     $GLOBALS['cd_sched'] = []; $GLOBALS['cd_unscheduled'] = [];
     $GLOBALS['cd_user_id'] = 1; $GLOBALS['cd_users'] = [1 => ['roles' => ['administrator'], 'display_name' => 'Site Admin']];
     $GLOBALS['wpdb']->inserts = []; $GLOBALS['wpdb']->month_spend = 0;
     $GLOBALS['wpdb']->col = []; $GLOBALS['wpdb']->col_sql = [];
+    $GLOBALS['wpdb']->pdo = null; $GLOBALS['wpdb']->sql = []; // 2.9.0: cd_sql() again to use SQLite
+    $GLOBALS['cd_dbdelta_off'] = false; $GLOBALS['cd_dbdelta_calls'] = 0;
+    cd_new_request();
+}
+
+/** A new PHP request: the class's per-request state starts over (one rescue per request, 2.6.3). */
+function cd_new_request() {
+    if (!class_exists('OGM_Editorial_QA', false)) return;
+    foreach (['resent', 'backstop'] as $k) { // 2.7.1: and the cron-backstop flag
+        $p = new ReflectionProperty('OGM_Editorial_QA', $k);
+        if (PHP_VERSION_ID < 80100) $p->setAccessible(true); // a no-op since 8.1, deprecated in 8.5
+        $p->setValue(null, false);
+    }
 }

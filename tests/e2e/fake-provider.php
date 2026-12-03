@@ -18,6 +18,7 @@
  * Option cd_e2e_bg_queued (2.6.3): every job stays "queued" — OpenAI never
  * starts it — so Copydesk cancels it and sends it again directly; option
  * cd_e2e_queue_wait shortens how long it waits first (ogm_eqa_queue_max_wait).
+ * Option cd_e2e_classic (2.7.0): posts open in the classic editor.
  *
  * Suggested wording (2.1.0): when a notes request's schema has `wording`,
  * each note gets some — including one on a verify note and one with a
@@ -193,3 +194,9 @@ add_filter('ogm_eqa_queue_max_wait', function ($secs) {
     $w = get_option('cd_e2e_queue_wait', '');
     return $w === '' ? $secs : (int) $w;
 });
+
+// 2.7.0: option cd_e2e_classic opens posts in the classic editor (marks.mjs
+// tests the Visual and Text tabs as well as the block editor).
+add_filter('use_block_editor_for_post', function ($use) {
+    return get_option('cd_e2e_classic') ? false : $use;
+}, 100);

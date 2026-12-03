@@ -27,7 +27,7 @@ function check(ok, label, detail) {
 }
 
 /* ---- A tiny DOM: elements with explicit find() maps, and collections. ---- */
-const CHAIN = ['text', 'html', 'addClass', 'removeClass', 'toggleClass', 'prop', 'attr', 'data', 'each', 'find', 'closest', 'empty', 'append', 'val', 'css', 'trigger'];
+const CHAIN = ['text', 'html', 'addClass', 'removeClass', 'toggleClass', 'prop', 'attr', 'removeAttr', 'data', 'each', 'find', 'closest', 'empty', 'append', 'val', 'css', 'trigger'];
 class El {
   constructor(cls, attrs) {
     this.cls = new Set(cls ? [cls] : []); this.attrs = attrs || {}; this.map = {}; this.store = {};
@@ -39,6 +39,7 @@ class El {
   text(v) { if (v === undefined) return this.texts[this.texts.length - 1] || ''; this.texts.push(String(v)); return this; }
   html(v) { if (v === undefined) return this.htmlVal; this.htmlVal = v; return this; }
   attr(k, v) { if (v === undefined) return this.attrs[k]; this.attrs[k] = v; return this; }
+  removeAttr(k) { delete this.attrs[k]; return this; }
   data(k, v) { if (v !== undefined) { this.store[k] = v; return this; } return k in this.store ? this.store[k] : this.attrs['data-' + k]; }
   prop(k, v) { if (v === undefined) return this.props[k]; this.props[k] = v; this.propLog.push([k, v]); return this; }
   addClass(c) { this.cls.add(c); return this; }
@@ -46,7 +47,8 @@ class El {
   toggleClass(c, on) { on ? this.cls.add(c) : this.cls.delete(c); return this; }
   hasClass(c) { return this.cls.has(c); }
   each(fn) { fn.call(this, 0, this); return this; }
-  empty() { return this; } append() { return this; } val() { return ''; } css() { return this; }
+  empty() { return this; } append() { return this; } val() { return ''; }
+  css(k, v) { this.styles = this.styles || {}; if (v === undefined) return this.styles[k]; this.styles[k] = v; return this; }
   trigger(ev) { (this.triggered = this.triggered || []).push(ev); return this; }
   get() { return this; }
 }
@@ -90,19 +92,31 @@ function liveBody(sec) {
 function makeBox(opts) {
   opts = opts || {};
   const parts = opts.parts || ['typos', 'notes'];
-  const box = new El('ogm-eqa-box', { 'data-post-id': 42 });
+  const box = new El('ogm-eqa-box', Object.assign({ 'data-post-id': 42 }, opts.usual !== undefined ? { 'data-usual': typeof opts.usual === 'string' ? opts.usual : JSON.stringify(opts.usual) } : {}));
   const btn = new El('ogm-eqa-check', opts.retryIn ? { 'data-retry-in': String(opts.retryIn) } : {});
   if (opts.retryIn) btn.props.disabled = true;
-  const spin = new El('spinner');
+  // 2.7.1: the progress bar (in place of the spinner; page.spin is the bar)
+  const spin = new El('ogm-eqa-progress');
+  spin.props.hidden = true;
+  const track = new El('ogm-eqa-progress-track', { role: 'progressbar', 'aria-valuenow': '0' });
+  const fill = new El('ogm-eqa-progress-fill');
+  const note = new El('ogm-eqa-progress-note');
   const status = new El('ogm-eqa-status');
   const limit = new El('ogm-eqa-limit');
   limit.props.hidden = !opts.retryIn;
   const blanks = new El('ogm-eqa-blanks');
   blanks.props.hidden = true;
+  // 2.8.0: the row with "Check the saved version anyway", hidden until a click is held.
+  const anywayRow = new El('ogm-eqa-anyway-row');
+  anywayRow.props.hidden = true;
+  const anyway = new El('ogm-eqa-anyway');
+  anyway.parent = anywayRow;
+  if (opts.autosaveSaves) box.attrs['data-autosave-saves'] = '1';
   if (opts.retryIn) limit.texts.push(opts.limitText || 'This post was checked 3 times in the last 20 minutes. You can check it again at 3:40 pm.');
   const secs = {};
   for (const p of parts) {
-    const s = new El('ogm-eqa-section', Object.assign({ 'data-part': p }, (opts.pending || []).includes(p) ? { 'data-pending': '1' } : {}));
+    const s = new El('ogm-eqa-section', Object.assign({ 'data-part': p }, (opts.pending || []).includes(p) ? { 'data-pending': '1' } : {},
+      opts.since && opts.since[p] !== undefined ? { 'data-since': String(opts.since[p]) } : {}));
     s.parent = box;
     s.statusEl = new El('ogm-eqa-section-status'); s.bodyEl = new El('ogm-eqa-section-body'); s.doneEl = new El('ogm-eqa-section-done');
     s.badgeEl = new El('ogm-eqa-section-badge'); s.map['.ogm-eqa-section-badge'] = s.badgeEl; // 2.6.0: the pill in the title
@@ -111,13 +125,14 @@ function makeBox(opts) {
     secs[p] = s;
     box.map['.ogm-eqa-section[data-part="' + p + '"]'] = s;
   }
-  for (const e of [btn, spin, status, limit, blanks]) e.parent = box;
+  for (const e of [btn, spin, track, fill, note, status, limit, blanks, anywayRow]) e.parent = box;
   Object.assign(box.map, {
-    '.ogm-eqa-check': btn, '.ogm-eqa-actions .spinner': spin, '.ogm-eqa-status': status, '.ogm-eqa-limit': limit, '.ogm-eqa-blanks': blanks,
+    '.ogm-eqa-check': btn, '.ogm-eqa-status': status, '.ogm-eqa-limit': limit, '.ogm-eqa-blanks': blanks, '.ogm-eqa-anyway-row': anywayRow,
+    '.ogm-eqa-progress': spin, '.ogm-eqa-progress-track': track, '.ogm-eqa-progress-fill': fill, '.ogm-eqa-progress-note': note,
     '.ogm-eqa-section-status': () => new Coll(Object.values(secs).map((s) => s.statusEl)),
     '.ogm-eqa-section[data-pending="1"]': () => new Coll(Object.values(secs).filter((s) => s.attrs['data-pending'] === '1')),
   });
-  return { box, btn, spin, status, limit, blanks, secs };
+  return { box, btn, spin, track, fill, note, status, limit, blanks, secs, anywayRow, anyway };
 }
 
 /**
@@ -155,6 +170,12 @@ function makeEnv(replies, boxOpts, win, extra) {
     if (x === DOC) return doc;
     if (x instanceof El || x instanceof Coll) return x;
     if (x === '.ogm-eqa-box') return new Coll([page.box]);
+    // 2.8.0: the classic editor's form, title and text (extra.classic: {title, content}).
+    const cl = extra.classic;
+    if (cl && x === 'form#post textarea#content') return new Coll([new El('content')]);
+    if (cl && x === '#title') return { val: () => cl.title };
+    if (cl && x === '#content') return { val: () => cl.content };
+    if (x === '.ogm-eqa-box[data-autosave-saves="1"]') return new Coll(page.box.attrs['data-autosave-saves'] === '1' ? [page.box] : []);
     return new Coll([]);
   }
   $.trim = (s) => String(s == null ? '' : s).trim();
@@ -201,6 +222,10 @@ function makeEnv(replies, boxOpts, win, extra) {
     page, handlers, calls, held, clock,
     posts: () => calls.map((c) => c.action),
     async click() { handlers['click .ogm-eqa-check'].call(page.btn, { preventDefault() {} }); await flush(); },
+    // 2.8.0: "Check the saved version anyway", Write new notes, and document events.
+    async anyway() { handlers['click .ogm-eqa-anyway'].call(page.anyway, { preventDefault() {} }); await flush(); },
+    async newNotes() { const b = new El('ogm-eqa-new-notes'); b.parent = page.secs.notes; handlers['click .ogm-eqa-new-notes'].call(b, { preventDefault() {} }); await flush(); },
+    fire(ev, ...args) { const h = handlers[ev + ' ']; if (h) h({ type: ev }, ...args); },
     async release(action, reply) {
       const i = held.findIndex((h) => h.action === action);
       const h = held.splice(i, 1)[0];
@@ -247,15 +272,31 @@ const WORKING_N = 'Writing notes… this can take up to a minute.';
   check(st.nonce === 'cn' && st.post_id === 42 && st.check_id === undefined, 'start: nonce + post id');
   check(tp.check_id === ID && np.check_id === ID && tp.nonce === 'cn' && tp.post_id === 42, 'parts: carry the check id');
   check(tp._timeout === 210000 && np._timeout === 210000 && st._timeout === 30000, 'parts wait long enough for a direct request; start 30 s');
-  check(e.say('typos') === WORKING_T && e.say('notes') === WORKING_N && e.page.secs.typos.hasClass('is-running') && e.page.btn.prop('disabled') === true && e.page.spin.hasClass('is-active'), 'while running: both sections say so; button off, spinner on');
+  check(e.say('typos') === WORKING_T && e.say('notes') === WORKING_N && e.page.secs.typos.hasClass('is-running') && e.page.btn.prop('disabled') === true && e.page.spin.hasClass('is-active'), 'while running: both sections say so; button off, the progress bar on');
   await e.release('ogm_eqa_check_notes', NOTES);
   check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.say('notes') === '' && !e.page.secs.notes.hasClass('is-running'), 'notes finished first: shown at once');
   check(e.say('typos') === WORKING_T && e.page.btn.prop('disabled') === true, '…while typos are still running (button stays off)');
   await e.release('ogm_eqa_check_typos', TYPOS);
-  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false && !e.page.spin.hasClass('is-active'), 'both done: button back, spinner off');
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false && !e.page.spin.hasClass('is-active'), 'both done: button back, the progress bar off');
   check(e.badge('typos') === TYPOS.done.data.badge && e.badge('notes') === '', 'both done (2.6.0): the typos pill set in its title; a reply without one leaves the notes title alone', [e.badge('typos'), e.badge('notes')]);
   await e.run(60000);
   check(e.posts().length === 3, 'nothing polled once both parts answered', e.posts());
+
+  /* =================== 2.7.0: the editor's marks follow the fixes === */
+  {
+    const seen = [];
+    let em;
+    em = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] },
+      undefined, { OGM_EQA_MARKS: { refresh() { seen.push(em.body('typos')); } } });
+    await em.click();
+    await em.release('ogm_eqa_check_notes', NOTES);
+    check(seen.length === 0, '2.7.0: notes arriving leave the marks alone', seen);
+    await em.release('ogm_eqa_check_typos', TYPOS);
+    check(seen.length === 1 && seen[0] === TYPOS.done.data.html, '2.7.0: the marks are redrawn once, after the new fixes are in the box', seen);
+    em = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [TYPOS] }, undefined, { OGM_EQA_MARKS: { refresh() { throw new Error('boom'); } } });
+    await em.click();
+    check(em.body('typos') === TYPOS.done.data.html && em.badge('typos') === TYPOS.done.data.badge && em.page.btn.prop('disabled') === false, '2.7.0: a failing marks script can\'t stop the box showing the result');
+  }
 
   // Clicking again while a check is running does nothing.
   e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }), START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] });
@@ -484,25 +525,180 @@ const WORKING_N = 'Writing notes… this can take up to a minute.';
   await e.run(60000);
   check(e.posts().length === 0, 'load: nothing running → no requests at all');
 
-  /* ===================================================== unsaved edits === */
-  const UNSAVED = 'Edits since your last save may not be included — Copydesk checks the last saved version. Save first to be sure.';
+  /* ======================================= unsaved edits (2.8.0: held) === */
+  const UNSAVED = 'This post has edits that aren’t saved. Save it, then check — Copydesk checks the saved version.';
+  const FULL = () => ({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] });
   const blockWin = { wp: { data: { select: (s) => (s === 'core/editor' ? { isEditedPostDirty: () => true } : null) } } };
-  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, blockWin);
+  e = makeEnv(FULL(), null, blockWin);
   await e.click();
-  check(e.page.status.text() === UNSAVED && !e.page.status.hasClass('is-error'), 'block editor with unsaved edits: says they aren\'t included');
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED && !e.page.status.hasClass('is-error'), 'block editor with unsaved edits: the click is held — nothing sent, and why', [e.posts(), e.page.status.text()]);
+  check(e.page.anywayRow.prop('hidden') === false && e.page.btn.prop('disabled') === false && !e.page.spin.hasClass('is-active'), 'held: "Check the saved version anyway" shown; the button stays on, no bar');
+  await e.anyway();
+  check(JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_typos', 'ogm_eqa_check_notes']) && e.calls[0].notes === undefined, 'anyway: the check runs on the saved version', e.posts());
+  check(e.page.anywayRow.prop('hidden') === true && e.page.status.text() === '', 'anyway: the row and the message go');
+  // Write new notes, held, then anyway: the same kind of check.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [NOTES] }, null, blockWin);
+  await e.newNotes();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'Write new notes with unsaved edits: held too');
+  await e.anyway();
+  check(e.calls[0] && e.calls[0].notes === 'new' && JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_notes']), 'held Write new notes, then anyway: asks for new notes', e.calls);
   const cleanWin = { wp: { data: { select: () => ({ isEditedPostDirty: () => false }) } } };
-  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, cleanWin);
+  e = makeEnv(FULL(), null, cleanWin);
   await e.click();
-  check(e.page.status.text() === '', 'saved: no warning');
-  const classicWin = { wp: { autosave: { server: { postChanged: () => true } } } };
-  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, classicWin);
-  await e.click();
-  check(e.page.status.text() === UNSAVED, 'classic editor with unsaved edits: same warning');
+  check(e.page.status.text() === '' && e.posts().length === 3 && e.page.anywayRow.prop('hidden') === true, 'saved: the check runs, nothing held');
   const throwWin = { wp: { data: { select: () => { throw new Error('no store'); } } } };
-  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES] }, null, throwWin);
+  e = makeEnv(FULL(), null, throwWin);
   await e.click();
   check(e.page.status.text() === '' && e.posts().length === 3, 'an editor API that throws doesn\'t stop the check');
 
+  // Classic editor, Code tab (no TinyMCE): its own copy of the title and text as loaded.
+  let cl = { title: 'Council approves fee', content: 'The council voted.' };
+  e = makeEnv(FULL(), null, {}, { classic: cl });
+  cl.content = 'The council voted 5-2.';
+  await e.click();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'classic: an edit to the text since load → held');
+  cl.content = 'The council voted.'; cl.title = 'Council approves parking fee';
+  await e.click();
+  check(e.posts().length === 0, 'classic: an edit to the headline → held');
+  cl.title = 'Council approves fee';
+  await e.click();
+  check(e.posts().length === 3, 'classic: back as saved → the check runs', e.posts());
+
+  // Classic, Visual tab: TinyMCE's own dirty flag is never asked (WordPress's
+  // autosave clears it); the text is copied over with set_dirty false.
+  cl = { title: 'T', content: '<p>raw</p>' };
+  let saves = [], inEditor = 'Norm.';
+  const ed = { id: 'content', isHidden: () => false, isDirty: () => false, save(a) { saves.push(a); cl.content = inEditor; } };
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? ed : null) } }, { classic: cl });
+  e.fire('tinymce-editor-init', ed);
+  await e.run(1000); // core's own wait after TinyMCE starts
+  check(saves.length >= 2 && saves.every((a) => a && a.set_dirty === false), 'classic Visual: the copy is taken through save({set_dirty: false}) — the leave-page warning is untouched', saves);
+  inEditor = 'Norm, edited.';
+  await e.click();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'classic Visual: an edit (TinyMCE says not dirty) → held');
+  inEditor = 'Norm.';
+  await e.click();
+  check(e.posts().length === 3, 'classic Visual: as saved → runs', e.posts());
+  // 2.8.0 browser test: a click in the second after TinyMCE starts (before
+  // the copy core-style a second later) compared TinyMCE's own form of the
+  // text with the raw textarea and held a post with no edits.
+  // (TinyMCE's save() does nothing until the editor has started, so the copy
+  // taken as the page loads is the raw textarea.)
+  const late = { id: 'content', initialized: false, isHidden: () => false, isDirty: () => false, save(a) { if (!this.initialized) return; saves.push(a); cl.content = inEditor; } };
+  cl = { title: 'T', content: '<p>raw</p>' }; saves = []; inEditor = 'Norm.';
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(200);
+  await e.click();
+  check(e.posts().length === 3 && e.page.status.text() !== UNSAVED, 'classic Visual: a click right after the editor starts, no edits → runs (not held)', [e.posts(), e.page.status.text()]);
+  cl.content = '<p>raw</p>'; saves = []; inEditor = 'Norm.'; late.initialized = false;
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(200);
+  inEditor = 'Norm, edited.';
+  await e.click();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'classic Visual: …an edit made in that second → held');
+  // 2.8.1 review: a writer whose last tab was Text opens the post there;
+  // TinyMCE starts only on the first switch to Visual. Edits made in the
+  // Text tab before it aren't saved, and its start mustn't take them as
+  // the saved copy.
+  cl = { title: 'T', content: '<p>raw</p>' }; saves = []; inEditor = 'Raw, and added in the Text tab.'; late.initialized = false;
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  cl.content = '<p>raw</p>\n<p>Added in the Text tab.</p>';
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(1200);
+  await e.click();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'classic, Text tab first: an edit made before the first switch to Visual → held', [e.posts(), e.page.status.text()]);
+  cl = { title: 'T', content: '<p>raw</p>' }; saves = []; inEditor = 'Norm.'; late.initialized = false;
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  cl.title = 'T, edited';
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(1200);
+  await e.click();
+  check(e.posts().length === 0 && e.page.status.text() === UNSAVED, 'classic, Text tab first: …the headline edited before the switch → held', e.posts());
+  cl = { title: 'T', content: '<p>raw</p>' }; saves = []; inEditor = 'Norm.'; late.initialized = false;
+  e = makeEnv(FULL(), null, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  await e.run(30000); // reading in the Text tab
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(1200);
+  await e.click();
+  check(e.posts().length === 3, 'classic, Text tab first, no edits: the switch to Visual, then a click → runs', e.posts());
+  cl = { title: 'T', content: '<p>raw</p>' }; saves = []; inEditor = 'Norm, two.'; late.initialized = false;
+  e = makeEnv(FULL(), { autosaveSaves: true }, { tinymce: { get: (id) => (id === 'content' ? late : null) } }, { classic: cl });
+  cl.content = '<p>raw</p>\n<p>Two.</p>';
+  e.fire('before-autosave', { post_title: 'T', content: cl.content });
+  e.fire('after-autosave', { success: true });
+  late.initialized = true; e.fire('tinymce-editor-init', late);
+  await e.run(1200);
+  await e.click();
+  check(e.posts().length === 3, 'classic, Text tab first: an autosave that wrote the draft, then the switch → runs', e.posts());
+
+  // An autosave of the author's own draft writes the post: what it sent counts as saved.
+  cl = { title: 'T', content: 'One.' };
+  e = makeEnv(FULL(), { autosaveSaves: true }, {}, { classic: cl });
+  cl.content = 'One. Two.';
+  e.fire('before-autosave', { post_title: 'T', content: 'One. Two.' });
+  e.fire('after-autosave', { success: true });
+  await e.click();
+  check(e.posts().length === 3, 'classic: after an autosave that wrote the draft → runs', e.posts());
+  cl = { title: 'T', content: 'One.' };
+  e = makeEnv(FULL(), {}, {}, { classic: cl });
+  cl.content = 'One. Two.';
+  e.fire('before-autosave', { post_title: 'T', content: 'One. Two.' });
+  e.fire('after-autosave', { success: true });
+  await e.click();
+  check(e.posts().length === 0, 'classic: an autosave that only made a revision (not one\'s own draft) → still held');
+  cl = { title: 'T', content: 'One.' };
+  e = makeEnv(FULL(), { autosaveSaves: true }, {}, { classic: cl });
+  cl.content = 'One. Two.';
+  e.fire('before-autosave', { post_title: 'T', content: 'One. Two.' });
+  e.fire('after-autosave', { success: false });
+  await e.click();
+  check(e.posts().length === 0, 'classic: a failed autosave → still held');
+
+  // Block editor: a save clears the hold.
+  {
+    let lis = null, sav = false;
+    const w = { wp: { data: { subscribe: (fn) => { lis = fn; }, select: (st) => (st === 'core/editor' ? { isSavingPost: () => sav, isAutosavingPost: () => false, isEditedPostDirty: () => !sav && !w.saved } : null) } } };
+    e = makeEnv({ ogm_eqa_check_status: [{ done: { success: true, data: { typos: TYPOS.done.data, limit: null } } }] }, {}, w);
+    await e.click();
+    check(e.page.status.text() === UNSAVED && e.page.anywayRow.prop('hidden') === false, 'block editor: held');
+    sav = true; lis(); sav = false; w.saved = true; lis();
+    await e.run(0);
+    check(e.page.status.text() === '' && e.page.anywayRow.prop('hidden') === true, 'block editor: a save clears the hold');
+  }
+
+  /* ========================= 2.8.0: notes kept on a re-check; new notes === */
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'keep' }, { messages: { notes: 'Kept from the last check — click Write new notes for a fresh set.' }, state: { limit: null, notes: { status: 'done', html: '<ul class="kept"></ul>' } } })], ogm_eqa_check_typos: [TYPOS] });
+  await e.click();
+  check(JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_typos']), 'kept notes: only the typo part is sent', e.posts());
+  check(e.body('notes') === '<ul class="kept"></ul>' && e.say('notes') === 'Kept from the last check — click Write new notes for a fresh set.' && !e.page.secs.notes.statusEl.hasClass('is-error'), 'kept notes: shown as stored, with why', [e.body('notes'), e.say('notes')]);
+  check(e.body('typos').indexOf('2 to fix') !== -1 && e.page.btn.prop('disabled') === false, 'kept notes: typos done, button back');
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [NOTES] });
+  await e.newNotes();
+  check(e.calls[0].notes === 'new' && JSON.stringify(e.posts()) === JSON.stringify(['ogm_eqa_check', 'ogm_eqa_check_notes']), 'Write new notes: the start asks for new notes; the notes part runs', e.calls);
+  check(e.body('notes').indexOf('ogm-eqa-notes') !== -1 && e.page.btn.prop('disabled') === false, 'Write new notes: the new notes shown');
+  const LIM_N = 'This post was checked 3 times in the last 20 minutes. You can check it again at 3:40 pm.';
+  e = makeEnv({ ogm_eqa_check: [{ xhr: { status: 429, responseJSON: { success: false, data: { limited: true, message: LIM_N, retry_in: 600 } } } }] });
+  await e.newNotes();
+  check(e.say('notes') === LIM_N && e.page.limit.prop('hidden') === true && e.page.btn.prop('disabled') === false, 'Write new notes refused by the limit: said under the notes; the button (a typo re-check may still run) stays on', [e.say('notes'), e.page.limit.prop('hidden'), e.page.btn.prop('disabled')]);
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] });
+  await e.click();
+  await e.newNotes();
+  check(e.posts().filter((a) => a === 'ogm_eqa_check').length === 1, 'Write new notes mid-check: nothing new starts');
+  // A part's reply carries the limit as it stands after the part ran: the
+  // start's came first (at a limit of 1, a first check said "limited", but
+  // with the notes then kept the next click is a typo re-check).
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }, { state: { limit: Object.assign({}, LIM, { retry_in: 1200 }) } })],
+    ogm_eqa_check_typos: [{ done: { success: true, data: Object.assign({}, TYPOS.done.data, { limit: { limited: false, used: 1, max: 1 } }) } }],
+    ogm_eqa_check_notes: [{ hold: true }] });
+  await e.click();
+  await e.run(1000);
+  await e.release('ogm_eqa_check_notes', { done: { success: true, data: Object.assign({}, NOTES.done.data, { limit: { limited: false, used: 1, max: 1 } }) } });
+  check(e.page.btn.prop('disabled') === false && e.page.limit.prop('hidden') === true, 'a part reply’s limit replaces the start’s: not limited, the button back on', [e.page.btn.prop('disabled'), e.page.limit.prop('hidden')]);
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ done: { success: true, data: Object.assign({}, TYPOS.done.data, { limit: Object.assign({}, LIM, { retry_in: 600 }) }) } }] }, { parts: ['typos'] });
+  await e.click();
+  check(e.page.btn.prop('disabled') === true && e.page.limit.prop('hidden') === false && e.page.limit.text() === LIM.message, 'a part reply’s limit: limited after the part, the line shown', e.page.limit.text());
 
   /* =========================================== copy suggested wording === */
   const WORD = 'The council voted [TK: vote count] to remove the mayor under [TK: rule].';
@@ -735,6 +931,128 @@ const WORKING_N = 'Writing notes… this can take up to a minute.';
   wd.btn.attrs['data-copy'] = 'Parking was free until [TK: year].\n\nNow it is not.';
   await e.copy(wd);
   check(e.say('notes') === REMIND, 'draft copy with blanks: the fill-in reminder wins');
+
+  /* ==================================== 2.7.1: the progress bar === */
+  const USUAL = { typos: { typical: 3, expect: 4 }, notes: { typical: 26, expect: 37 } };
+  const LONG_KNOWN = 'Taking longer than usual — the results appear below when they’re ready.';
+  const LONG_GUESS = 'Still working — the results appear below when they’re ready.';
+  const bar = (x) => ({
+    hidden: x.page.spin.prop('hidden'), active: x.page.spin.hasClass('is-active'), long: x.page.spin.hasClass('is-long'), done: x.page.spin.hasClass('is-done'),
+    width: x.page.fill.css('width'), now: x.page.track.attr('aria-valuenow'), vt: x.page.track.attr('aria-valuetext'), note: x.page.note.text(),
+  });
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }, { state: { limit: null, usual: USUAL } })], ogm_eqa_check_typos: [{ hold: true }], ogm_eqa_check_notes: [{ hold: true }] });
+  check(bar(e).hidden === true, 'bar: hidden until a check starts');
+  await e.click();
+  let bs = bar(e);
+  check(bs.hidden === false && bs.active && bs.width === '0%' && !bs.done && !bs.long, 'bar: shown at once on the click, empty', bs);
+  check(e.say('notes') === 'Writing notes…' && e.say('typos') === WORKING_T, 'bar: with a usual time on its line, the notes section drops its "up to a minute"', e.say('notes'));
+  await e.run(250);
+  bs = bar(e);
+  check(bs.note === 'Usually takes about 25 seconds.' && bs.width === '1%', 'bar: its line says how long the slower part (notes) usually takes', bs);
+  await e.run(18250);
+  bs = bar(e);
+  check(bs.width === '45%' && String(bs.now) === '45' && !bs.long, 'bar: half the usual time → 45% (notes, the part least far along — not typos, past its own usual time)', bs);
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  await e.run(18500);
+  bs = bar(e);
+  check(bs.width === '90%' && bs.active, 'bar: at the usual time (37 s) → 90%; the typos finishing didn\'t end it', bs);
+  await e.run(23000);
+  bs = bar(e);
+  check(bs.width === '94%' && !bs.long && bs.note === 'Usually takes about 25 seconds.', 'bar: past the usual time it creeps on (60 s → 94%)', bs);
+  await e.run(14250);
+  bs = bar(e);
+  check(bs.long && bs.now === undefined && bs.vt === LONG_KNOWN && bs.note === LONG_KNOWN, 'bar: past twice the usual time — no measure (indeterminate), and the line says so', bs);
+  await e.release('ogm_eqa_check_notes', NOTES);
+  bs = bar(e);
+  check(bs.done && !bs.active && !bs.long && bs.width === '100%' && String(bs.now) === '100' && bs.vt === undefined && bs.note === '' && bs.hidden === false, 'bar: the check ends → full for a moment', bs);
+  await e.run(699);
+  check(bar(e).hidden === false, 'bar: …still shown just before 0.7 s');
+  await e.run(1);
+  bs = bar(e);
+  check(bs.hidden === true && !bs.done && bs.width === '0%' && e.clock.timers.length === 0, 'bar: then hidden and emptied; no timer left running', [bs, e.clock.timers.length]);
+
+  // No usual time yet: a guess (typos 15 s), and no line until it runs long.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'] });
+  await e.click();
+  await e.run(7500);
+  bs = bar(e);
+  check(bs.width === '45%' && bs.note === '', 'bar, no usual time: fills toward a guess, claims no usual time', bs);
+  await e.run(23000);
+  bs = bar(e);
+  check(bs.long && bs.note === LONG_GUESS && bs.vt === LONG_GUESS, 'bar, no usual time: past twice the guess it says it\'s still working (not "longer than usual")', bs);
+  await e.release('ogm_eqa_check_typos', TYPOS);
+  check(bar(e).done, 'bar, no usual time: full when done');
+
+  // The box's data-usual, when the reply carries none; a broken one is ignored.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'], usual: { typos: { typical: 14.6, expect: 20 }, notes: null } });
+  await e.click();
+  await e.run(10000);
+  bs = bar(e);
+  check(bs.width === '45%' && bs.note === 'Usually takes about 15 seconds.', 'bar: the usual time from the box\'s data-usual', bs);
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'], usual: '{not json' });
+  await e.click();
+  await e.run(7500);
+  bs = bar(e);
+  check(bs.width === '45%' && bs.note === '', 'bar: unreadable data-usual → the guess', bs);
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'], usual: { typos: { typical: 0, expect: 0 }, notes: null } });
+  await e.click();
+  await e.run(7500);
+  bs = bar(e);
+  check(bs.width === '45%' && bs.note === '', 'bar: a usual time of 0 s → the guess, no line', bs);
+  for (const [typical, want] of [[3, 'a few seconds'], [12, 'about 12 seconds'], [26, 'about 25 seconds'], [70, 'about a minute'], [200, 'about 3 minutes']]) {
+    e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' }, { state: { limit: null, usual: { typos: { typical, expect: typical + 1 } } } })], ogm_eqa_check_typos: [{ hold: true }] }, { parts: ['typos'] });
+    await e.click();
+    await e.run(250);
+    check(bar(e).note === 'Usually takes ' + want + '.', 'bar line: ' + typical + ' s → "' + want + '"', bar(e).note);
+  }
+
+  // Failures and checks that send nothing: no full bar, just gone.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' }, { state: { limit: null, usual: USUAL } })], ogm_eqa_check_typos: [{ xhr: { status: 409, responseJSON: { success: false, data: { message: 'This check has expired — click Check this post again.' } } } }], ogm_eqa_check_notes: [NOTES] });
+  await e.click();
+  bs = bar(e);
+  check(bs.hidden === true && !bs.done && !bs.active, 'bar: a part that failed → hidden at once, never shown full', bs);
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' }), START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ xhr: { status: 500 } }, TYPOS] }, { parts: ['typos'] });
+  await e.click();
+  check(bar(e).hidden === true, 'bar: a failed check…');
+  await e.click();
+  check(bar(e).done && bar(e).width === '100%', 'bar: …then a good one → full again (the failure doesn\'t carry over)', bar(e));
+  e = makeEnv({
+    ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [{ done: { success: true, data: { pending: true } } }],
+    ogm_eqa_check_status: [{ done: { success: true, data: { typos: { status: 'error', pending: false, html: '<p class="ogm-eqa-errline">server_error</p>' }, limit: null } } }],
+  }, { parts: ['typos'] });
+  await e.click();
+  await e.run(3000);
+  check(bar(e).hidden === true && !bar(e).done, 'bar: a background job that failed → hidden, not full', bar(e));
+  e = makeEnv({ ogm_eqa_check: [{ done: { success: true, data: { check_id: '', parts: { typos: 'reuse', notes: 'off' }, messages: {}, state: { typos: { html: '<span>Clean</span>' }, notes: null } } } }] }, { parts: ['typos'] });
+  await e.click();
+  check(bar(e).hidden === true && !bar(e).done && e.clock.timers.length === 0, 'bar: nothing sent (reused) → hidden at once, no timer', bar(e));
+  e = makeEnv({ ogm_eqa_check: [{ done: { success: false, data: { message: 'Save the post first.' } } }] });
+  await e.click();
+  check(bar(e).hidden === true && !bar(e).done, 'bar: start refused → hidden');
+
+  // Opened mid-check, or joining a part already running: the bar starts where it is.
+  const pend = [];
+  for (let i = 0; i < 5; i++) pend.push({ done: { success: true, data: { notes: { pending: true }, limit: null } } });
+  e = makeEnv({ ogm_eqa_check_status: pend }, { parts: ['notes'], pending: ['notes'], since: { notes: 20 }, usual: { notes: { typical: 30, expect: 40 } } });
+  await e.run(250);
+  bs = bar(e);
+  check(bs.hidden === false && bs.active && bs.width === '46%', 'bar: a page opened 20 s into a 40 s part → 46%', bs);
+  const pendT = [];
+  for (let i = 0; i < 5; i++) pendT.push({ done: { success: true, data: { typos: { pending: true }, limit: null } } });
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'attach', notes: 'reuse' }, { state: { limit: null, typos: { pending: true, since: 10 }, usual: { typos: { typical: 15, expect: 20 } } } })], ogm_eqa_check_status: pendT });
+  await e.click();
+  await e.run(250);
+  check(bar(e).width === '46%', 'bar: joining a typo check running for 10 s (of 20) → 46%', bar(e));
+
+  // A new check during the moment the bar shows full: it stays up for the new one.
+  e = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'off' }), START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [TYPOS, { hold: true }] }, { parts: ['typos'] });
+  await e.click();
+  check(bar(e).done, 'bar: first check done (full)');
+  await e.run(300);
+  await e.click();
+  await e.run(700);
+  bs = bar(e);
+  check(bs.hidden === false && bs.active && !bs.done, 'bar: a second check right after → the first one\'s hide doesn\'t take the bar away', bs);
 
   console.log('admin_js_test: ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

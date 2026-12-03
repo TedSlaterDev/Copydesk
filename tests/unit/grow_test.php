@@ -43,7 +43,7 @@ function draft($wording, $para = 1) {
 const ONE = 'Downtown parking has been free since the council removed the old meters along Main Street. The plan approved Tuesday brings paid parking back to the whole business district for the first time in years.';
 const TWO = "The council first debated paid parking in 1998, when 40 meters lined Main Street. That plan failed by a single vote.\n\nThe issue sat untouched for years until the city's budget shortfall revived it this spring, and the $4.5 million plan followed.";
 
-check(OGM_EQA_VERSION === '2.6.3', 'version 2.6.3');
+check(OGM_EQA_VERSION === '2.11.0', 'version 2.11.0');
 
 /* ------------------------------------------------------- prompt + schema */
 cd_reset(); settings_on();
@@ -163,11 +163,10 @@ $notes = [];
 foreach (['context', 'verify', 'question', 'perspective', 'source', 'context', 'question', 'context'] as $i => $t) {
     $notes[] = ['type' => $t, 'paragraph' => 1, 'note' => "Note number $i about the plan.", 'why' => 'Why.', 'wording' => $t === 'source' ? 'Link it.' : "The plan began in 2011 and grew over time, officials said."];
 }
-$n = cd_call('build_notes', $notes, $PARAS, true, $TITLE, true);
+$n = cd_call('build_notes', $notes, $PARAS);
 check(count($n) === 5 && !in_array('verify', array_column($n, 'type'), true), 'notes (grow): at most 5, never a Verify note', json_encode(array_column($n, 'type')));
-check($n[0]['wording'] === 'The plan began in 2011 and grew over time, officials said.' && $n[0]['flags'] === ['2011'] && $n[3]['type'] === 'source' && $n[3]['wording'] === '', 'notes (grow): a number not in the story kept and flagged; source notes still no wording');
-$n21 = cd_call('build_notes', $notes, $PARAS, true, $TITLE);
-check(count($n21) === 8 && in_array('verify', array_column($n21, 'type'), true) && $n21[0]['wording'] === '' && !isset($n21[0]['flags']), 'notes (2.1 rules): up to 8, Verify kept, such wording dropped, no flags');
+check(array_unique(array_column($n, 'wording')) === [''] && array_unique(array_map('json_encode', array_column($n, 'flags'))) === ['[]'], 'notes (2.5.0): the model\'s wording on a note is ignored — none kept, nothing flagged');
+// 2.9.0: the 2.1 rules (up to 8, Verify kept) went with the jobs that used them.
 
 /* ------------------------------------------- finish: a 2.2 job, a 2.1 job */
 cd_reset(); settings_on(); story_post();
@@ -189,14 +188,15 @@ check($rec['add'][0]['flags'] === ['1998', '40'] && $rec['add'][1]['wording'] !=
 $ps = cd_call('part_state', 42, 'notes');
 check($ps['count'] === 3 && $ps['adds'] === 2 && $ps['status'] === 'done', 'part state: count includes the paragraphs to add; adds counted apart', json_encode(['count' => $ps['count'], 'adds' => $ps['adds']]));
 
+// 2.9.0: a job's context no longer says its layout — every job is 2.5's —
+// and one without it (as a 2.1 job had) finishes like any other.
 $ctx = ['provider' => 'openai', 'model' => 'gpt-6-luna', 'effort' => '', 'hash' => 'h', 'title' => $TITLE, 'paragraphs' => $PARAS, 'wording' => true, 'truncated_message' => '', 'check_id' => ''];
 $old = cd_call('finish_notes', 42, $ctx, ['payload' => ['notes' => [
     ['type' => 'verify', 'paragraph' => 1, 'note' => 'Confirm the vote.', 'why' => 'Errors.', 'wording' => ''],
     ['type' => 'question', 'paragraph' => 0, 'note' => 'Say who runs it.', 'why' => 'Next question.', 'wording' => 'Council member Sam Lee will run it until 2027.'],
 ]], 'input_tokens' => 0, 'output_tokens' => 0]);
-check(!isset($old['layout']) && !isset($old['add']) && array_column($old['notes'], 'type') === ['verify', 'question'] && $old['notes'][1]['wording'] === '', 'a job 2.1 started: finished under the 2.1 rules (Verify kept, an unknown number drops the wording)');
-$ctx['layout'] = 'grow';
-check(cd_call('notes_context', ['provider' => 'openai', 'model' => 'm', 'opts' => [], 'm' => ['hash' => 'h', 'title' => 't', 'paragraphs' => []], 'wording' => true])['layout'] === 'grow', 'a 2.2 job remembers its layout');
+check($old['layout'] === 'grow' && $old['style'] === 'plain' && $old['add'] === [] && array_column($old['notes'], 'type') === ['question'] && $old['notes'][0]['wording'] === '', 'a job with no layout or style (2.9.0): finished as today\'s — Verify dropped, no note wording');
+check(!isset(cd_call('notes_context', ['provider' => 'openai', 'model' => 'm', 'opts' => [], 'm' => ['hash' => 'h', 'title' => 't', 'paragraphs' => []], 'wording' => true])['layout']), 'a job\'s context carries no layout (2.9.0)');
 $r = cd_call('finish_notes', 42, $ctx, ['payload' => ['notes' => []], 'input_tokens' => 0, 'output_tokens' => 0]);
 check($r['layout'] === 'grow' && $r['add'] === [] && $r['notes'] === [], 'a reply without add (a custom prompt that ignores it): no paragraphs, no error');
 
@@ -339,9 +339,9 @@ check(strpos(cd_call('typo_instructions'), 'irregardless') !== false && strpos(c
 /* ------------------------------- 2.3.0: why a draft or wording is missing */
 // clean_wording() names the check that dropped it; the item stores that code
 // as 'nodraft', and the box shows it only as data-no-draft — never the text.
-function why_of($w, $kind = 'add', array $nums = []) {
+function why_of($w) {
     $why = 'unset';
-    $args = [$w, $nums, $kind, &$why];
+    $args = [$w, &$why];
     $out = (new ReflectionMethod('OGM_Editorial_QA', 'clean_wording'))->invokeArgs(null, $args);
     return [$out, $why];
 }
@@ -354,7 +354,7 @@ foreach ([
     'long'       => [[str_repeat('Parking downtown is busy every single day of the week. ', 25)], 'add'],
     'placeholder' => [['The plan began in [TK: year] with the council and grew over time.',
                        'The next hearing is [TK: the next scheduled hearing or trial date, if any, from the court docket entry], the clerk said this week.'], 'add'],
-    'blanks'     => [['The plan began in [TK: a] with [TK: b], [TK: c] and [TK: d] on the council.'], ''],
+    'placeholder ' => [['The plan began in [TK: a] with [TK: b], [TK: c] and [TK: d] on the council.'], 'add'], // 2.9.0: 'blanks' was 2.1's
     'bracket'    => [['The juror said [he] would not change his vote under any pressure from anyone.'], 'add'],
     'ending'     => [['Downtown parking has been free since the old meters were removed years ago'], 'add'],
     'short'      => [['Parking has been free since the old meters went.'], 'add'],
@@ -362,20 +362,15 @@ foreach ([
     'contact'    => [['The council member declined to comment on the parking plan when asked on Tuesday.'], 'add'],
 ] as $code => [$inputs, $kind]) {
     foreach ($inputs as $in) {
-        [$o, $y] = why_of($in, $kind);
-        check($o === '' && $y === $code, "why: $code", json_encode([$in, $y]));
+        [$o, $y] = why_of($in);
+        check($o === '' && $y === trim($code), "why: $code", json_encode([$in, $y]));
     }
 }
-[$o, $y] = why_of('The plan began in 2011 and grew over time, officials said.', '', $NUMS);
-check($o === '' && $y === 'number', 'why: number (2.1 rules)', $y);
-[$o, $y] = why_of('The plan began in [TK: year] and grew.', 'note');
-check($o === '' && $y === 'placeholder', 'why (2.4.0): a 2.2 note\'s wording with a blank → placeholder', $y);
-[$o, $y] = why_of('The plan began in [TK: year] and grew over time, officials said.', '');
-check($o === 'The plan began in [TK: year] and grew over time, officials said.' && $y === '', 'why: a notes job 2.1 started still keeps its blanks (2.1 rules)', $y);
-[$o, $y] = why_of('The next hearing is [TK: the next scheduled hearing or trial date, if any, from the court docket entry], the clerk said.', '');
-check($o === '' && $y === 'bracket', 'why: under 2.1 rules a blank label over 60 characters is still a stray bracket', $y);
-[$o, $y] = why_of(str_repeat('Fees rise. ', 40), 'note');
-check($o === '' && $y === 'long', 'why: a note\'s wording over 400 characters → long', $y);
+// 2.9.0: the rules for note wording ('number', 'blanks', 400 characters) went
+// with the jobs 2.1–2.4 started; a number the story doesn't have is flagged.
+[$o, $y] = why_of('The plan began in 2011 and grew over time, officials said, and it is still growing.');
+check($o !== '' && $y === '', 'why: a number not in the story doesn\'t drop a draft (flagged instead)', $y);
+check(cd_call('unlisted_numbers', $o, $NUMS) === ['2011'], 'why: … it is flagged');
 check(array_values(array_unique(OGM_Editorial_QA::NO_DRAFT_REASONS)) === OGM_Editorial_QA::NO_DRAFT_REASONS && count(OGM_Editorial_QA::NO_DRAFT_REASONS) === 11 && in_array('placeholder', OGM_Editorial_QA::NO_DRAFT_REASONS, true), 'why: eleven known codes (2.4.0 adds placeholder)');
 
 $b = cd_call('build_adds', [
@@ -389,13 +384,9 @@ $b = cd_call('build_adds', [['paragraph' => 1, 'add' => 'A first.', 'check' => '
 check(!array_key_exists('nodraft', $b[0]), 'record: drafts off → no nodraft');
 $n = cd_call('build_notes', [
     ['type' => 'question', 'paragraph' => 1, 'note' => 'Ask about the vote.', 'why' => 'W.', 'wording' => 'They said “yes” to the plan at the meeting.'],
-    ['type' => 'source', 'paragraph' => 1, 'note' => 'Link the agenda.', 'why' => 'W.', 'wording' => ''],
     ['type' => 'context', 'paragraph' => 2, 'note' => 'Explain the fee.', 'why' => 'W.', 'wording' => ''],
-    ['type' => 'context', 'paragraph' => 3, 'note' => 'Explain the plan.', 'why' => 'W.', 'wording' => 'The plan began in 2011 and grew over time, officials said.'],
-], $PARAS, true, $TITLE, true);
-check($n[0]['nodraft'] === 'quote' && !array_key_exists('nodraft', $n[1]) && $n[2]['nodraft'] === 'empty' && !array_key_exists('nodraft', $n[3]), 'notes: why kept for dropped or empty wording; never on a source note or kept wording', json_encode($n));
-$n = cd_call('build_notes', [['type' => 'question', 'paragraph' => 1, 'note' => 'Ask about the vote.', 'why' => 'W.', 'wording' => '']], $PARAS, false, $TITLE, true);
-check(!array_key_exists('nodraft', $n[0]), 'notes: wording off → no nodraft');
+], $PARAS);
+check(!array_key_exists('nodraft', $n[0]) && !array_key_exists('nodraft', $n[1]), 'notes (2.5.0): never drafted, so never a nodraft code', json_encode($n));
 
 cd_reset(); settings_on(); story_post();
 cd_http_reply(200, openai_ok(['add' => [['paragraph' => 1, 'add' => 'Say when the next hearing is.', 'check' => 'The docket.',

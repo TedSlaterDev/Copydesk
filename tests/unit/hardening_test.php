@@ -49,32 +49,38 @@ cd_reset();
 check(cd_call('settings')['openai_model'] === 'gpt-6-luna', 'fresh install: recommended OpenAI model');
 check(cd_call('settings')['anthropic_model'] === 'claude-haiku-5-5', 'fresh install: recommended Anthropic model');
 
+// A 1.15 site that never saved Settings ran on 1.15's built-in models. From
+// 2.9.0 the first upgrade writes them into its settings (fold_old_settings());
+// settings() itself no longer guesses.
 cd_reset();
 update_option('ogm_eqa_db_version', '1'); // a 1.15 site, ledger not yet upgraded
-check(cd_call('settings')['openai_model'] === 'gpt-4o-mini' && cd_call('settings')['anthropic_model'] === 'claude-haiku-4-5', 'pre-1.16 never-saved site: keeps the old built-in models');
-update_option('ogm_eqa_settings', ['openai_model' => 'gpt-5.4-mini']);
-check(cd_call('settings')['openai_model'] === 'gpt-5.4-mini' && cd_call('settings')['anthropic_model'] === 'claude-haiku-4-5', 'pre-1.16 site: a saved model wins; only the missing one falls back');
-
-// maybe_upgrade() remembers it before the schema version moves on.
-cd_reset();
-update_option('ogm_eqa_db_version', '1');
+check(cd_call('settings')['openai_model'] === 'gpt-6-luna', '2.9.0: settings() alone no longer guesses old models');
 set_transient('ogm_eqa_db_retry', 1, 3600); // stop before dbDelta (not under test here)
 cd_call('maybe_upgrade');
-check(get_option('ogm_eqa_legacy_defaults') === '1', 'maybe_upgrade: legacy marker written for a never-saved pre-1.16 site');
+check(cd_call('settings')['openai_model'] === 'gpt-4o-mini' && cd_call('settings')['anthropic_model'] === 'claude-haiku-4-5', 'pre-1.16 never-saved site: keeps the old built-in models (now saved)');
 update_option('ogm_eqa_db_version', '2');
-check(cd_call('settings')['openai_model'] === 'gpt-4o-mini', 'after the schema upgrade: still the old model');
+check(cd_call('settings')['openai_model'] === 'gpt-4o-mini' && get_option('ogm_eqa_legacy_defaults') === false, 'after the schema upgrade: still the old model; no marker left');
+
+cd_reset();
+update_option('ogm_eqa_db_version', '1');
+update_option('ogm_eqa_settings', ['openai_model' => 'gpt-5.4-mini']);
+set_transient('ogm_eqa_db_retry', 1, 3600);
+cd_call('maybe_upgrade');
+check(cd_call('settings')['openai_model'] === 'gpt-5.4-mini' && cd_call('settings')['anthropic_model'] === 'claude-haiku-4-5', 'pre-1.16 site: a saved model wins; only the missing one falls back');
 
 cd_reset();
 update_option('ogm_eqa_db_version', '1');
 update_option('ogm_eqa_settings', ['openai_model' => 'gpt-4.1-mini', 'anthropic_model' => 'claude-sonnet-4-5']);
 set_transient('ogm_eqa_db_retry', 1, 3600);
 cd_call('maybe_upgrade');
-check(get_option('ogm_eqa_legacy_defaults') === false, 'maybe_upgrade: no marker when both models were saved');
+check(get_option('ogm_eqa_settings') === ['openai_model' => 'gpt-4.1-mini', 'anthropic_model' => 'claude-sonnet-4-5'], 'maybe_upgrade: nothing written when both models were saved');
 
 // The never-saved legacy site's typo check goes to the old model, as in 1.15.
 cd_reset();
 define('OGM_EQA_OPENAI_API_KEY', 'from-wp-config');
 update_option('ogm_eqa_db_version', '1');
+set_transient('ogm_eqa_db_retry', 1, 3600);
+cd_call('maybe_upgrade');
 scan_post();
 cd_http_reply(200, oai_typos_ok());
 scan();

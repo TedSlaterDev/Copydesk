@@ -1,5 +1,8 @@
 /* ==========================================================================
-   Copydesk — admin styles (Orchard Grove Media design system)
+   Copydesk — admin styles (Orchard Grove Media layout, Copydesk colours)
+   2.7.2: the brand kit's evergreen #244B43 (deeper: #1B3A34, #142C27),
+   cream #F3E4C6 (border #E6D3AC) and, for icons, copper #C46F33 — the
+   kit's #D98143 darkened to 3.7:1 on white (#D98143 itself is 2.9:1).
    ========================================================================== */
 
 /* ---------- Badges (the Copydesk box, Settings) ---------- */
@@ -50,6 +53,12 @@
 	font-size: 1.5rem;
 	line-height: 1.2;
 }
+.ogm-eqa-brand-text h1.ogm-eqa-wordmark { line-height: 0; }
+.ogm-eqa-wordmark svg {
+	display: block;
+	width: auto;
+	height: 28px;
+}
 .ogm-eqa-tagline {
 	margin: .15rem 0 0;
 	color: #646970;
@@ -58,9 +67,9 @@
 .ogm-eqa-version {
 	font-weight: 600;
 	font-size: .8rem;
-	color: #4b7a3f;
-	background: #eef4e8;
-	border: 1px solid #d7e6cc;
+	color: #244B43;
+	background: #F3E4C6;
+	border: 1px solid #E6D3AC;
 	border-radius: 999px;
 	padding: .2rem .7rem;
 }
@@ -91,16 +100,16 @@
 }
 .ogm-eqa-tab:hover { color: #1d2327; background: #f6f7f7; }
 .ogm-eqa-tab.is-active {
-	color: #2c4f22;
+	color: #244B43;
 	background: #fff;
-	border-bottom-color: #5b8c3e;
+	border-bottom-color: #244B43;
 }
 /* A solid ring, 3:1 or better on white and on the admin grey (2.1.1). The
    transparent outline keeps a ring in Windows High Contrast mode. */
 .ogm-eqa-tab:focus { outline: none; box-shadow: none; }
 .ogm-eqa-tab:focus-visible {
 	outline: 2px solid transparent;
-	box-shadow: 0 0 0 2px #2c4f22;
+	box-shadow: 0 0 0 2px #244B43;
 }
 
 /* ---------- Layout + cards ---------- */
@@ -137,7 +146,7 @@
 	color: #1d2327;
 }
 .ogm-eqa-card-title .dashicons {
-	color: #4b7a3f;
+	color: #C46F33;
 	font-size: 20px;
 	width: 20px;
 	height: 20px;
@@ -163,26 +172,26 @@
 }
 .ogm-eqa-card .form-table input:focus,
 .ogm-eqa-card .form-table select:focus {
-	border-color: #5b8c3e;
-	box-shadow: 0 0 0 1px #5b8c3e;
+	border-color: #244B43;
+	box-shadow: 0 0 0 1px #244B43;
 }
 
-/* Brand-green primary button, scoped to our screens */
+/* Brand primary button (evergreen), scoped to our screens */
 .ogm-eqa-screen .button-primary {
-	background: #5b8c3e;
-	border-color: #4b7a3f;
+	background: #244B43;
+	border-color: #1B3A34;
 	box-shadow: none;
 	text-shadow: none;
 }
 .ogm-eqa-screen .button-primary:hover,
 .ogm-eqa-screen .button-primary:focus {
-	background: #4b7a3f;
-	border-color: #2c4f22;
+	background: #1B3A34;
+	border-color: #142C27;
 }
 /* Focus differs from hover: a solid dark ring (2.1.1). */
 .ogm-eqa-screen .button-primary:focus {
 	outline: 2px solid transparent;
-	box-shadow: 0 0 0 1px #fff, 0 0 0 3px #2c4f22;
+	box-shadow: 0 0 0 1px #fff, 0 0 0 3px #142C27;
 }
 
 /* Provider "Refresh models" button sits next to the dropdown */
@@ -222,7 +231,7 @@
 	border-radius: 50%;
 	background: #c3c4c7;
 }
-.ogm-eqa-dot.is-on { background: #5b8c3e; }
+.ogm-eqa-dot.is-on { background: #244B43; }
 
 .ogm-eqa-links {
 	margin: 0;
@@ -239,7 +248,7 @@
 	text-decoration: none;
 }
 .ogm-eqa-links a:hover { background: #f6f7f7; }
-.ogm-eqa-links .dashicons { color: #4b7a3f; }
+.ogm-eqa-links .dashicons { color: #C46F33; }
 
 .ogm-eqa-aside-foot {
 	margin: 1rem 0 0;
@@ -259,8 +268,35 @@
    for the paragraphs to paste. Grey text is #646970 or darker (AA). */
 .ogm-eqa-box .description { color: #646970; }
 .ogm-eqa-box .ogm-eqa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin: .2rem 0 .35rem; }
-.ogm-eqa-box .ogm-eqa-actions .spinner { float: none; margin: 0 0 0 4px; }
 .ogm-eqa-box .ogm-eqa-actions .ogm-eqa-hint { margin: 0 0 0 .2rem; font-size: 12px; line-height: 1.4; }
+/* The progress bar (2.7.1): the box's full width, under the button, while a
+ * check runs. The script sets the fill's width; past the usual time
+ * (.is-long) a short piece moves back and forth instead. */
+.ogm-eqa-box .ogm-eqa-progress { margin: .45rem 0 .35rem; }
+.ogm-eqa-box .ogm-eqa-progress[hidden] { display: none; }
+.ogm-eqa-box .ogm-eqa-progress-track { position: relative; height: 6px; overflow: hidden; background: #dcdcde; border-radius: 3px; }
+.ogm-eqa-box .ogm-eqa-progress-fill { width: 0; height: 100%; background: var(--wp-admin-theme-color, #2271b1); border-radius: 3px; transition: width .25s linear; }
+/* 2.7.1 review: before WordPress 7.1, the Sunrise and Midnight schemes'
+ * colour is too light on the track (under 3:1): their darker shade. */
+body.admin-color-sunrise .ogm-eqa-box .ogm-eqa-progress-fill,
+body.admin-color-midnight .ogm-eqa-box .ogm-eqa-progress-fill { background: var(--wp-admin-theme-color-darker-20, var(--wp-admin-theme-color, #2271b1)); }
+.ogm-eqa-box .ogm-eqa-progress.is-long .ogm-eqa-progress-fill { width: 30% !important; transition: none; animation: ogm-eqa-sweep 1.6s ease-in-out infinite alternate; }
+/* The sweep runs toward the line's end: right, or left in a right-to-left
+ * admin (2.7.1 review), where the piece starts at the right. */
+@keyframes ogm-eqa-sweep { from { transform: translateX(0); } to { transform: translateX(var(--ogm-eqa-sweep, 233.33%)); } }
+.rtl .ogm-eqa-box, [dir="rtl"] .ogm-eqa-box { --ogm-eqa-sweep: -233.33%; }
+.ogm-eqa-box .ogm-eqa-progress-note { margin: .3rem 0 0; font-size: 12px; line-height: 1.4; color: #646970; }
+.ogm-eqa-box .ogm-eqa-progress-note:empty { display: none; }
+@media (prefers-reduced-motion: reduce) {
+	/* No motion: the fill steps, and past the usual time the bar sits full
+	 * and faint, with the line saying why. */
+	.ogm-eqa-box .ogm-eqa-progress-fill { transition: none; }
+	.ogm-eqa-box .ogm-eqa-progress.is-long .ogm-eqa-progress-fill { width: 100% !important; animation: none; opacity: .4; }
+}
+@media (forced-colors: active) {
+	.ogm-eqa-box .ogm-eqa-progress-track { forced-color-adjust: none; background: Canvas; border: 1px solid CanvasText; }
+	.ogm-eqa-box .ogm-eqa-progress-fill { background: Highlight !important; } /* over the colour-scheme rule above */
+}
 .ogm-eqa-box .ogm-eqa-status { margin: .3rem 0; color: #50575e; line-height: 1.45; }
 .ogm-eqa-box .ogm-eqa-status:empty { display: none; }
 .ogm-eqa-box .ogm-eqa-status.is-error,
@@ -276,6 +312,15 @@
 	border-radius: 8px;
 }
 .ogm-eqa-box .ogm-eqa-limit[hidden] { display: none; }
+/* 2.8.0: a click held for unsaved edits — the way past it. */
+.ogm-eqa-box .ogm-eqa-anyway-row { margin: -.1rem 0 .5rem; }
+.ogm-eqa-box .ogm-eqa-anyway-row[hidden] { display: none; }
+.ogm-eqa-box .ogm-eqa-anyway-row .button-link { font-size: 12px; }
+/* 2.8.0: a long post read only in part; earlier notes under a failed request. */
+.ogm-eqa-box .ogm-eqa-cut { margin: 0 0 .6rem; font-size: 12px; line-height: 1.45; color: #646970; }
+.ogm-eqa-box .ogm-eqa-earlier { margin-top: .7rem; padding-top: .6rem; border-top: 1px dashed #dcdcde; }
+.ogm-eqa-box .ogm-eqa-earlier-label { margin: 0 0 .5rem; font-size: 12px; font-weight: 600; color: #50575e; }
+.ogm-eqa-box .ogm-eqa-new-notes-row { margin: .6rem 0 0; }
 
 .ogm-eqa-box .ogm-eqa-section { margin-top: 1rem; padding-top: .85rem; border-top: 1px solid #f0f0f1; }
 .ogm-eqa-box .ogm-eqa-section-title { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .45rem; margin: 0 0 .55rem; padding: 0; font-size: 13px; font-weight: 600; line-height: 1.4; color: #1d2327; }
@@ -318,6 +363,71 @@
 .ogm-eqa-fix-both { padding: 0 .2em; font-weight: 600; color: #1d2327; background: #fcf0d4; border-radius: 2px; }
 .ogm-eqa-fix-hint { font-size: 12px; color: #646970; }
 
+/* ---------- Typos in the post (2.7.0) ----------
+ * Show selects a fix's words in the editor. The marks themselves are drawn
+ * by ogm-eqa-marks.js: Highlight API styles it adds to each editor, and
+ * this see-through layer over the Text tab's textarea — never part of the
+ * post. */
+.ogm-eqa-box .ogm-eqa-show { margin-left: .15rem; font-size: 12px; white-space: nowrap; vertical-align: baseline; }
+.ogm-eqa-mirror,
+.ogm-eqa-mirror-title {
+	position: absolute;
+	margin: 0;
+	overflow: hidden;
+	pointer-events: none;
+	color: transparent;
+	background: transparent;
+	border-style: solid;
+	border-color: transparent;
+	white-space: pre-wrap;
+}
+/* 2.11.0: the classic title field's layer — one line, never wrapped. The
+ * blank after its text lets it scroll as far as the field can. */
+.ogm-eqa-mirror-title { white-space: pre; }
+.ogm-eqa-mirror-title::after { content: ""; display: inline-block; width: 100%; }
+.ogm-eqa-mirror mark,
+.ogm-eqa-mirror-title mark { color: transparent; border-radius: 2px; mix-blend-mode: multiply; }
+/* 2.7.1: the layer's text is drawn from data-t, never written as text, so
+ * the browser's Find skips it (see overlayHtml()). */
+.ogm-eqa-mirror [data-t]::before,
+.ogm-eqa-mirror-title [data-t]::before { content: attr(data-t); }
+.ogm-eqa-mirror .ogm-eqa-m-typo,
+.ogm-eqa-mirror-title .ogm-eqa-m-typo { background: rgba(214, 54, 56, .2); text-decoration: underline wavy #d63638; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.ogm-eqa-mirror .ogm-eqa-m-both,
+.ogm-eqa-mirror-title .ogm-eqa-m-both { background: rgba(240, 184, 73, .4); text-decoration: underline dotted #996800; text-underline-offset: 2px; }
+/* The quicktags toolbar stays above the layer when it's pinned at the top
+ * of the window as the page scrolls. */
+#wp-content-editor-container:has(.ogm-eqa-mirror) #ed_toolbar { z-index: 1; }
+@media (forced-colors: active) {
+	/* Forced colours would paint the layer's copy of the text over the
+	 * textarea's own: keep it invisible, with a system-colour underline. */
+	.ogm-eqa-mirror, .ogm-eqa-mirror mark,
+	.ogm-eqa-mirror-title, .ogm-eqa-mirror-title mark { forced-color-adjust: none; color: transparent; }
+	.ogm-eqa-mirror .ogm-eqa-m-typo, .ogm-eqa-mirror .ogm-eqa-m-both,
+	.ogm-eqa-mirror-title .ogm-eqa-m-typo, .ogm-eqa-mirror-title .ogm-eqa-m-both { mix-blend-mode: normal; background: transparent; text-decoration-color: Highlight; }
+}
+
+/* ---------- Posts list: the Typos & grammar column (2.7.0) ---------- */
+.fixed .column-ogm_eqa_typos { width: 7.5em; }
+.column-ogm_eqa_typos .ogm-eqa-badge { padding: 0 8px; font-size: 11px; line-height: 18px; white-space: nowrap; }
+.column-ogm_eqa_typos .ogm-eqa-col-stale,
+.column-ogm_eqa_typos .ogm-eqa-col-cut { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: #646970; }
+/* 2.10.0: Check on a post never checked, and what it's doing. aria-disabled
+ * (not disabled) while it waits or runs, so focus stays on it; drawn muted
+ * like core's disabled button, but with its text still readable (#646970 on
+ * #f6f7f7, 5.2:1 — core's #a7aaad is 2.2:1). The cell that takes focus when its result
+ * replaces the button: outlined after a key press, not after a click. */
+.column-ogm_eqa_typos .ogm-eqa-col:focus { outline: none; }
+.column-ogm_eqa_typos .ogm-eqa-col:focus-visible { outline: 2px solid #244B43; outline-offset: 2px; }
+.column-ogm_eqa_typos .ogm-eqa-col-check[aria-disabled="true"] { color: #646970; border-color: #dcdcde; background: #f6f7f7; box-shadow: none; cursor: default; }
+.column-ogm_eqa_typos .ogm-eqa-col-status { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: #646970; overflow-wrap: anywhere; }
+.column-ogm_eqa_typos .ogm-eqa-col-status:empty { display: none; }
+.column-ogm_eqa_typos .ogm-eqa-col-status.is-error { color: #b32d2e; }
+@media (forced-colors: active) {
+	.column-ogm_eqa_typos .ogm-eqa-col-check[aria-disabled="true"] { color: GrayText; border-color: GrayText; }
+	.column-ogm_eqa_typos .ogm-eqa-col:focus-visible { outline-color: Highlight; }
+}
+
 /* ---------- Editor's Notes ---------- */
 .ogm-eqa-notes-none { color: #146c2e; font-weight: 600; }
 ul.ogm-eqa-notes { margin: 0; padding: 0; list-style: none; }
@@ -348,8 +458,8 @@ li.ogm-eqa-note-question    { border-left-color: #8a2be2; } .ogm-eqa-note-questi
 li.ogm-eqa-note-perspective { border-left-color: #00a32a; } .ogm-eqa-note-perspective .ogm-eqa-note-type { color: #00701d; }
 li.ogm-eqa-note-verify      { border-left-color: #dba617; } .ogm-eqa-note-verify .ogm-eqa-note-type      { color: #7a5800; }
 li.ogm-eqa-note-source      { border-left-color: #c3a6d9; } .ogm-eqa-note-source .ogm-eqa-note-type      { color: #5b3d78; }
-/* 2.2.0: paragraphs to add — OGM green; the label text stays AA-dark. */
-li.ogm-eqa-add              { border-left-color: #5b8c3e; } .ogm-eqa-add .ogm-eqa-note-type              { color: #2c4f22; }
+/* 2.2.0: paragraphs to add — the brand's evergreen (2.7.2; was OGM green). */
+li.ogm-eqa-add              { border-left-color: #244B43; } .ogm-eqa-add .ogm-eqa-note-type              { color: #244B43; }
 .ogm-eqa-add .ogm-eqa-note-text { font-weight: 600; }
 /* 2.6.0: with a draft, what it does is a small caption and the draft reads like story text. */
 .ogm-eqa-add .ogm-eqa-note-text.ogm-eqa-add-caption { margin-bottom: .3rem; font-size: 12px; font-weight: 400; color: #646970; }
@@ -431,7 +541,7 @@ mark.ogm-eqa-flag {
 .ogm-eqa-stat .v { font-size: 1.4rem; font-weight: 700; margin-top: .15rem; color: #1d2327; }
 
 .ogm-eqa-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin: .3rem 0 .2rem; }
-.ogm-eqa-bars span { flex: 1; background: #5b8c3e; border-radius: 2px 2px 0 0; min-height: 2px; opacity: .85; }
+.ogm-eqa-bars span { flex: 1; background: #244B43; border-radius: 2px 2px 0 0; min-height: 2px; opacity: .85; }
 .ogm-eqa-bars span:hover { opacity: 1; }
 
 .ogm-eqa-cost-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -448,8 +558,16 @@ mark.ogm-eqa-flag {
 .ogm-eqa-request-log td.ogm-eqa-wrap { white-space: normal; min-width: 12rem; }
 
 .ogm-eqa-budget-bar { height: 10px; background: #eef0f1; border-radius: 999px; overflow: hidden; margin: .3rem 0; }
-.ogm-eqa-budget-bar span { display: block; height: 100%; background: #5b8c3e; }
+.ogm-eqa-budget-bar span { display: block; height: 100%; background: #244B43; }
 .ogm-eqa-budget-bar.is-warn span { background: #dba617; }
 .ogm-eqa-budget-bar.is-bad span { background: #d63638; }
 
 .ogm-eqa-empty { color: #646970; font-style: italic; padding: .4rem 0; }
+
+/* ---------- Settings: the price under the model; re-checks (2.8.0) ---------- */
+.ogm-eqa-price { margin-top: .8rem; }
+.ogm-eqa-price .ogm-eqa-price-line.is-warning { color: #8a2424; font-weight: 600; }
+.ogm-eqa-price .ogm-eqa-price-fields { margin: .35rem 0 .2rem; }
+.ogm-eqa-price .ogm-eqa-price-fields input { width: 6em; }
+.ogm-eqa-recheck { margin: .9rem 0 .2rem; }
+.ogm-eqa-recheck legend { margin-bottom: .2rem; font-weight: 600; }

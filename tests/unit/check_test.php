@@ -23,8 +23,10 @@ function story(array $over = []) { return cd_add_post($over + ['ID' => 42, 'post
 function setup(array $s = []) {
     cd_reset();
     update_option('ogm_eqa_db_version', '2');
+    // 2.8.0: these cases are about checks that write new notes every time
+    // (the 2.0–2.7 behaviour, now the 'new' setting); recheck_test.php covers 'keep'.
     update_option('ogm_eqa_settings', $s + ['provider' => 'openai', 'openai_api_key' => 'k', 'openai_model' => 'gpt-6-luna',
-        'anthropic_api_key' => 'ak', 'anthropic_model' => 'claude-haiku-5-5', 'notes_enabled' => 1, 'post_types' => ['post']]);
+        'anthropic_api_key' => 'ak', 'anthropic_model' => 'claude-haiku-5-5', 'notes_enabled' => 1, 'post_types' => ['post'], 'notes_recheck' => 'new']);
 }
 function typos_ok() { return ['status' => 'completed', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => '{"issues":[]}']]]], 'usage' => ['input_tokens' => 100, 'output_tokens' => 10]]; }
 function notes_ok() { return ['status' => 'completed', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => '{"notes":[]}']]]], 'usage' => ['input_tokens' => 100, 'output_tokens' => 10]]; }
@@ -286,7 +288,7 @@ update_post_meta(42, '_ogm_eqa_report', "1. BODY: change 'teh' to 'the'\n2. TITL
 update_post_meta(42, '_ogm_eqa_issue_count', 2);
 update_post_meta(42, '_ogm_eqa_cost_micros', 1234);
 $t = status()['payload']['data']['typos'];
-check($t['status'] === 'issues' && $t['issues'] === 2 && strpos($t['badge'], '2 to fix') !== false && substr_count($t['html'], '<li class="ogm-eqa-fix">') === 2 && strpos($t['html'], 'AI can be wrong — skip any that aren’t really mistakes.') !== false && strpos($t['html'], 'est. cost $0.0012') !== false, 'status: fixes listed, the pill, the reminder and (for an admin) the cost', $t['html']);
+check($t['status'] === 'issues' && $t['issues'] === 2 && strpos($t['badge'], '2 to fix') !== false && substr_count($t['html'], '<li class="ogm-eqa-fix" data-where=') === 2 && strpos($t['html'], 'AI can be wrong — skip any that aren’t really mistakes.') !== false && strpos($t['html'], 'est. cost $0.0012') !== false, 'status: fixes listed, the pill, the reminder and (for an admin) the cost', $t['html']);
 update_post_meta(42, '_ogm_eqa_report', "1. BODY: <img src=x onerror=alert(1)>");
 check(strpos(status()['payload']['data']['typos']['html'], '<img') === false, 'status: report text escaped');
 update_post_meta(42, '_ogm_eqa_error', 'Provider <b>down</b>.');
@@ -339,6 +341,18 @@ cd_reset();
 OGM_Editorial_QA::admin_menu();
 $slugs = array_map(function ($m) { return $m[0] === 'menu' ? [$m[1][3], $m[1][2]] : [$m[1][4], $m[1][3]]; }, $GLOBALS['cd_menu']);
 check($slugs === [['ogm-editorial-qa-settings', 'manage_options'], ['ogm-editorial-qa-settings', 'manage_options'], ['ogm-editorial-qa-costs', 'manage_options']], 'menu: Settings (top level) and Costs, admins only; no Reports page', json_encode($slugs));
+// 2.7.2: the brand kit's owl as the menu icon — one colour, for WordPress to repaint per colour scheme.
+$icon = $GLOBALS['cd_menu'][0][1][5];
+$svg  = strpos($icon, 'data:image/svg+xml;base64,') === 0 ? base64_decode(substr($icon, 26), true) : false;
+preg_match_all('/ fill="([^"]*)"/', (string)$svg, $fills);
+check($svg !== false && strpos($svg, '<svg xmlns="http://www.w3.org/2000/svg"') === 0 && array_unique($fills[1]) === ['#a7aaad'] && substr_count($svg, 'fill-rule="evenodd"') === 1 && strpos($svg, 'M54 14 ') !== false && strpos($svg, 'M240 195 ') !== false && strpos($svg, 'M87 163') === false && strpos($svg, '<circle') === false,
+    'menu icon (2.7.2): the owl as a one-colour SVG data URI, the face cut out, no eyebrow or eye highlights', (string)$svg);
+if (!function_exists('add_query_arg')) { function add_query_arg(...$a) { return is_string($a[1] ?? null) ? $a[1] : ''; } }
+ob_start(); cd_call('render_admin_header', 'ogm-editorial-qa-costs'); $hd = ob_get_clean();
+check(preg_match('#<span class="ogm-eqa-mark" aria-hidden="true"><svg viewBox="-6 -6 492 426" width="46" height="40" focusable="false"><path fill="\#244B43" d="M54 14 #', $hd) === 1 && substr_count($hd, 'fill="#D98143"') === 1
+    && preg_match('#<h1 class="ogm-eqa-wordmark"><svg viewBox="0 0 515\.1 100\.8" role="img" aria-label="Copydesk" focusable="false"><g fill="\#244B43" transform="translate\(-3\.2 74\)">(<path d="[^"]+"/>){8}</g></svg></h1>#', $hd) === 1
+    && strpos($hd, 'The AI copy desk for WordPress — by Orchard Grove Media') !== false && strpos($hd, '5b8c3e') === false,
+    'header (2.7.2): the colour owl (hidden from screen readers), the outlined wordmark as the heading, named "Copydesk"; the tagline kept', $hd);
 $GLOBALS['pagenow'] = 'admin.php';
 $_GET = ['page' => 'ogm-editorial-qa'];
 $to = null;
@@ -365,49 +379,63 @@ foreach (['ogm_eqa_check', 'ogm_eqa_check_typos', 'ogm_eqa_check_notes', 'ogm_eq
 }
 
 /* =============================================================== upgrade === */
-function upgrade_from_1x(array $saved) {
+// 2.9.0: 2.0.0's steps are gone; what settings() worked out from 1.x
+// leftovers on every read is written into the saved settings once
+// (fold_old_settings()), and the flags go.
+function upgrade_from(?array $saved = null, $from = '2.8.0', array $flags = []) {
     cd_reset();
-    update_option('ogm_eqa_db_version', '2');
-    if ($saved) update_option('ogm_eqa_settings', $saved);
+    update_option('ogm_eqa_db_version', $flags['db'] ?? '2');
+    if ($from !== '') update_option('ogm_eqa_version', $from);
+    if ($saved !== null) update_option('ogm_eqa_settings', $saved);
+    if (!empty($flags['notes_off'])) update_option('ogm_eqa_notes_off_default', '1');
+    if (!empty($flags['legacy'])) update_option('ogm_eqa_legacy_defaults', '1');
     set_transient('ogm_eqa_db_retry', 1, 3600); // the ledger step isn't under test here
     $GLOBALS['cd_sched'] = [
         ['ts' => time() + 5, 'hook' => 'ogm_eqa_scan_post', 'args' => [3, 0, 0]],
-        ['ts' => time() + 60, 'hook' => 'ogm_eqa_scan_poll', 'args' => [4]],
-        ['ts' => time() + 60, 'hook' => 'unrelated_hook', 'args' => []],
     ];
-    $GLOBALS['wpdb']->col = ['4', '9'];
     cd_call('maybe_upgrade');
 }
-upgrade_from_1x(['provider' => 'openai', 'trigger_statuses' => ['future']]);
-$hooks = array_column($GLOBALS['cd_sched'], 'hook');
-check($GLOBALS['cd_unscheduled'] === ['ogm_eqa_scan_post', 'ogm_eqa_scan_poll'] && !in_array('ogm_eqa_scan_post', $hooks, true) && in_array('unrelated_hook', $hooks, true), 'upgrade: the automatic scans are unscheduled (WP-Cron)', json_encode($hooks));
-$polls = array_values(array_filter($GLOBALS['cd_sched'], function ($e) { return $e['hook'] === 'ogm_eqa_job_poll'; }));
-check(array_column($polls, 'args') === [[4], [9]] && strpos(end($GLOBALS['wpdb']->col_sql), 'LIMIT 100') !== false, 'upgrade: posts with running jobs get the backstop (up to 100)', json_encode($polls));
-check(get_option('ogm_eqa_notes_off_default') === '1' && cd_call('settings')['notes_enabled'] === 0, 'upgrade: a site that never chose keeps notes off');
-check(get_option('ogm_eqa_version') === OGM_EQA_VERSION && get_option('ogm_eqa_settings') === ['provider' => 'openai', 'trigger_statuses' => ['future']], 'upgrade: version recorded; saved settings untouched');
-$GLOBALS['cd_unscheduled'] = []; $GLOBALS['cd_sched'] = [];
+// A site 2.0.0 left with notes off (never chose): written as notes_enabled 0.
+upgrade_from(['provider' => 'openai', 'trigger_statuses' => ['future']], '2.8.0', ['notes_off' => true]);
+check(get_option('ogm_eqa_settings') === ['provider' => 'openai', 'trigger_statuses' => ['future'], 'notes_enabled' => 0] && cd_call('settings')['notes_enabled'] === 0, 'fold: a site that never chose keeps notes off, now in its settings', json_encode(get_option('ogm_eqa_settings')));
+check(get_option('ogm_eqa_notes_off_default') === false && get_option('ogm_eqa_version') === OGM_EQA_VERSION, 'fold: the flag is gone; version recorded');
+check(!$GLOBALS['cd_unscheduled'] && count($GLOBALS['cd_sched']) === 1, 'fold: 1.x scan events left alone (2.0.0 steps removed)');
+update_option('ogm_eqa_settings', ['provider' => 'openai', 'notes_enabled' => 1]);
 cd_call('maybe_upgrade');
-check(!$GLOBALS['cd_unscheduled'] && !$GLOBALS['cd_sched'], 'upgrade: runs once');
+check(get_option('ogm_eqa_settings')['notes_enabled'] === 1, 'fold: runs once (notes turned on later stay on)');
 
-upgrade_from_1x(['provider' => 'openai', 'notes_enabled' => 1]);
-check(get_option('ogm_eqa_notes_off_default') === false && cd_call('settings')['notes_enabled'] === 1, 'upgrade: a site that turned notes on keeps them on');
-upgrade_from_1x(['provider' => 'openai', 'notes_enabled' => 0]);
-check(get_option('ogm_eqa_notes_off_default') === false && cd_call('settings')['notes_enabled'] === 0, 'upgrade: a site that turned notes off keeps them off');
+upgrade_from(['provider' => 'openai', 'notes_enabled' => 1], '2.8.0', ['notes_off' => true]);
+check(get_option('ogm_eqa_settings') === ['provider' => 'openai', 'notes_enabled' => 1] && get_option('ogm_eqa_notes_off_default') === false, 'fold: a site that chose notes on keeps them on');
+upgrade_from(['provider' => 'openai'], '2.8.0');
+check(get_option('ogm_eqa_settings') === ['provider' => 'openai'] && cd_call('settings')['notes_enabled'] === 1, 'fold: no flag → settings untouched, notes on by default');
+
+// ≤ 1.3.0 keys: api_key / model were OpenAI's.
+upgrade_from(['provider' => 'openai', 'api_key' => 'sk-old', 'model' => 'gpt-4.1-mini'], '');
+$saved = get_option('ogm_eqa_settings');
+check(($saved['openai_api_key'] ?? '') === 'sk-old' && ($saved['openai_model'] ?? '') === 'gpt-4.1-mini' && !isset($saved['api_key']) && !isset($saved['model']), 'fold: ≤ 1.3.0 api_key / model saved as openai_*, old keys gone', json_encode(array_keys($saved)));
+check(cd_call('settings')['openai_api_key'] === 'sk-old' && cd_call('settings')['openai_model'] === 'gpt-4.1-mini', 'fold: settings() reads them');
+upgrade_from(['api_key' => 'sk-old', 'openai_api_key' => 'sk-new'], '1.16.0');
+check(get_option('ogm_eqa_settings') === ['openai_api_key' => 'sk-new'], 'fold: a newer key wins; the old one goes');
+
+// Before 1.16.0, never saved models: 1.15's built-in ones, now saved.
+upgrade_from(['provider' => 'openai', 'notes_enabled' => 1], '2.8.0', ['legacy' => true]);
+check(get_option('ogm_eqa_settings') === ['provider' => 'openai', 'notes_enabled' => 1, 'openai_model' => 'gpt-4o-mini', 'anthropic_model' => 'claude-haiku-4-5'] && get_option('ogm_eqa_legacy_defaults') === false, 'fold: a pre-1.16 site keeps 1.15\'s models, now saved', json_encode(get_option('ogm_eqa_settings')));
+upgrade_from(['openai_model' => 'gpt-6-luna'], '', ['db' => '1']);
+check(get_option('ogm_eqa_settings') === ['openai_model' => 'gpt-6-luna', 'anthropic_model' => 'claude-haiku-4-5'], 'fold: a ledger still at schema 1 counts as pre-1.16; a saved model kept', json_encode(get_option('ogm_eqa_settings')));
+upgrade_from(null, '', ['db' => '1', 'notes_off' => true]);
+check(get_option('ogm_eqa_settings') === ['notes_enabled' => 0, 'openai_model' => 'gpt-4o-mini', 'anthropic_model' => 'claude-haiku-4-5'], 'fold: a 1.x site that never saved Settings gets them written', json_encode(get_option('ogm_eqa_settings')));
 
 cd_reset(); // a fresh install: nothing stored yet
 set_transient('ogm_eqa_db_retry', 1, 3600);
 cd_call('maybe_upgrade');
-check(get_option('ogm_eqa_version') === OGM_EQA_VERSION && get_option('ogm_eqa_notes_off_default') === false && !$GLOBALS['cd_unscheduled'] && cd_call('settings')['notes_enabled'] === 1, 'fresh install: version recorded, notes on, nothing to unschedule');
+check(get_option('ogm_eqa_version') === OGM_EQA_VERSION && get_option('ogm_eqa_settings') === false && cd_call('settings')['notes_enabled'] === 1, 'fresh install: version recorded, nothing written, notes on');
 
-cd_reset(); // 2.0.0 → a later version: the 2.0 steps don't run again
-update_option('ogm_eqa_version', '2.0.0');
-update_option('ogm_eqa_settings', ['provider' => 'openai']);
-$v = cd_call('maybe_upgrade_version');
-check(get_option('ogm_eqa_notes_off_default') === false && !$GLOBALS['cd_unscheduled'], 'from 2.0.0 or later: the 2.0 steps are skipped');
+upgrade_from(['provider' => 'openai'], '2.9.0', ['notes_off' => true]); // already 2.9.0: no fold
+check(get_option('ogm_eqa_notes_off_default') === '1' && get_option('ogm_eqa_settings') === ['provider' => 'openai'], 'from 2.9.0: the fold doesn\'t run again');
 
 /* ============================================================= uninstall === */
 $u = file_get_contents(dirname(__DIR__, 2) . '/uninstall.php');
-foreach (["'_ogm_eqa_typos_sig'", "'_ogm_eqa_checks'", "'_ogm_eqa_typos_run'", "'_ogm_eqa_notes_run'", "'_ogm_eqa_notes_error'", "'_ogm_eqa_truncated_sig'", "'ogm_eqa_version'", "'ogm_eqa_notes_off_default'", "'typos_lock_'", "'rescan_lock_'", "'ogm_eqa_job_poll'", "'ogm_eqa_scan_post'"] as $k) {
+foreach (["'_ogm_eqa_typos_sig'", "'_ogm_eqa_checks'", "'_ogm_eqa_typos_run'", "'_ogm_eqa_notes_run'", "'_ogm_eqa_notes_error'", "'_ogm_eqa_truncated_sig'", "'ogm_eqa_version'", "'ogm_eqa_notes_off_default'", "'ogm_eqa_legacy_defaults'", "'ogm_eqa_request_log'", "'ogm_eqa_timings'", "'ogm_eqa_db_migrating'", "'typos_lock_'", "'rescan_lock_'", "'ogm_eqa_job_poll'", "'ogm_eqa_scan_post'"] as $k) {
     check(strpos($u, $k) !== false, "uninstall: removes $k");
 }
 

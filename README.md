@@ -5,7 +5,7 @@
 **Requires at least:** 6.0
 **Tested up to:** 7.1
 **Requires PHP:** 8.0
-**Stable tag:** 2.6.3
+**Stable tag:** 2.11.0
 **License:** GPL-2.0-or-later
 **License URI:** https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,6 +19,8 @@ Copydesk puts a small **Copydesk** box in the post editor's sidebar. When a writ
 - **Editor's Notes** (optional) — **paragraphs to paste** (two by default), each placed after the paragraph it belongs with and written out in plain words, ready to copy and paste, then up to five smaller suggestions folded under **More suggestions**.
 
 The two run side by side, and each shows as soon as it's ready, so the typo list usually appears first.
+
+**The typos are marked in the post, too.** While you edit, the words each fix points to are highlighted right in the story and its headline — in the block editor, and in the classic editor's title field and its Visual and Code (Text) tabs — and each fix gets a **Show** button that selects its words, so you can type the correction straight over them. The marks are display only: they're never saved or published, and a typo you fix loses its mark as you type. The **Posts list** has a **Typos & grammar** column with each post's count (Clean, N to fix, or Error), and says when a post has been edited since its check. A post that's never been checked has a **Check** button there, which checks its typos and grammar without opening it.
 
 The typo check is intentionally conservative. It flags **only**:
 
@@ -55,6 +57,7 @@ Tick **Include Editor's Notes** in **Copydesk → Settings** (on by default for 
 - **A warning for blanks left behind.** If you mark a missing fact with a `[TK: …]` blank yourself, the Copydesk box says so while the saved post still contains one — no request is sent for that.
 - **Suggestions, never rewrites.** Copydesk never edits the post; the writer decides what to paste. The prompt forbids inventing quotes or sources and guessing at anything recent.
 - **Stays honest about freshness.** If the post changes after a check, the box says so.
+- **Kept on a re-check.** Check a post again and its notes stay as they are while the typos are checked again, so the paragraphs a writer is pasting don't change under them. Click **Write new notes** in the box for a fresh set, or choose **Write new notes every time** in Settings. If writing new notes fails, the earlier ones stay in the box under the error.
 - **Knows what's already linked.** Linked words are marked as links in what the notes read (the addresses themselves are never sent), so notes don't ask for a source the story already links.
 - **Editable prompts.** Both prompts are shown in Settings with a **Reset to default** button.
 
@@ -62,8 +65,10 @@ Tick **Include Editor's Notes** in **Copydesk → Settings** (on by default for 
 
 Copydesk uses **your** OpenAI or Anthropic API key and bills to **your** account with that provider. A check is at most two requests — one for typos, one for notes — and often fewer:
 
-- **An unchanged post reuses its typo result for free.** Notes always run fresh, since a second look can differ. With notes off, checking an unchanged post again sends nothing at all.
-- **A per-post limit** — by default each post can be checked **3 times in any 20 minutes**, shared by everyone working on it. When it's reached, the box says when the post can be checked again and the button turns itself back on then. Only checks that send a request count. Set the limit (or turn it off) in Settings.
+- **An unchanged post is free to check again.** Its typo result is reused and its notes are kept, so nothing is sent. Edit it and check again, and only the typos are checked; click **Write new notes** when you want new notes.
+- **A per-post limit** — by default each post can be checked **3 times in any 20 minutes**, shared by everyone working on it. When it's reached, the box says when the post can be checked again and the button turns itself back on then. A typo-only re-check doesn't count toward it, and neither does a check that failed, but every check counts toward three times the limit. Set the limit (or turn it off) in Settings.
+- **Long posts are cut.** Only the first 40,000 characters of a post (about 6,700 words) are sent; the box and the Posts list say when a post was only partly checked. Change it under **Longest text checked** in Settings.
+- **Your own prices.** Settings shows the price each model's costs are estimated with. If your provider charges a different price, or Copydesk doesn't know the model, enter its prices there.
 - **An optional monthly budget** stops checks once estimated spend for the month reaches it.
 - **The Costs page** shows estimated spend by day, by model, and by part (typos vs. notes), and lists the last 50 OpenAI requests: who started each, how long it waited and took, and how it ended.
 
@@ -77,7 +82,7 @@ Copydesk uses **your** OpenAI or Anthropic API key and bills to **your** account
 
 Each provider has its own key field and its own optional wp-config constant. You only need to configure the provider you select.
 
-- **Settings field** — paste the key into the matching field on **Copydesk → Settings**. It is stored in `wp_options`.
+- **Settings field** — paste the key into the matching field on **Copydesk → Settings**. It is stored in `wp_options` and never shown again: the field stays empty, with the saved key's last 4 characters as a hint. Leave it empty to keep the key, paste a new one to replace it, or tick **Remove the saved key**.
 - **wp-config.php constant (recommended)** — keep the secret out of the database:
 
   ```php
@@ -99,11 +104,15 @@ No — not since 2.0. Results from an automatic scan arrived after the writer ha
 
 ### Does it check my latest edits?
 
-It checks the last **saved** version of the post. If the editor has unsaved changes when you click, the box says edits since your last save may not be included — save first to be sure. (An autosave of your own draft may already include them.)
+It checks the last **saved** version of the post. If the editor has edits that aren't saved when you click, nothing is sent: the box asks you to save first, and a **Check the saved version anyway** link checks what's saved. In the classic editor, an autosave of your own draft saves the post, so edits it has saved count as saved.
+
+### How long does a check take?
+
+It depends on the model, the Effort setting and the length of the story. The typo check usually takes a few seconds; Editor's Notes take longer — often 15 to 45 seconds. The progress bar under **Check this post** learns how long checks take on your site and says so ("Usually takes about 25 seconds."). The AI doesn't report how far along it is, so the bar is an estimate.
 
 ### How does the check limit work?
 
-Each post can be checked a set number of times in a rolling window — 3 checks in any 20 minutes by default. The limit is per post and shared by everyone who works on it, so an editor reviewing ten posts isn't held up. Only checks that send a request to the AI count; checking an unchanged post with notes off is free and never counts. Change both numbers in **Settings → Copydesk box**, or set the limit to 0 to turn it off. (Developers can adjust it per user with the `ogm_eqa_check_limit` filter.)
+Each post can be checked a set number of times in a rolling window — 3 checks in any 20 minutes by default. The limit is per post and shared by everyone who works on it, so an editor reviewing ten posts isn't held up. Checking an unchanged post sends nothing and never counts. A re-check that keeps the post's Editor's Notes and checks typos only doesn't count, and neither does a check whose requests failed; every check, those included, counts toward three times the limit, so repeated failures still stop. **Write new notes** is a full check. Change both numbers in **Settings → Copydesk box**, or set the limit to 0 to turn it off. (Developers can adjust it per user with the `ogm_eqa_check_limit` filter.)
 
 ### What is "Max output tokens"?
 
@@ -111,7 +120,15 @@ It caps how long the AI's typo list can be for a **single** check — i.e. how m
 
 ### Does it change my content?
 
-No. Copydesk never edits your posts. It only reports suspected typos and grammar errors — and, with Editor's Notes on, suggestions — for a human to act on.
+No. Copydesk never edits your posts. It only reports suspected typos and grammar errors — and, with Editor's Notes on, suggestions — for a human to act on. The highlights on the typos in the editor are drawn over the post, never into it: nothing is added to what you save or publish. (Settings → **Mark the typos in the post** turns them off.)
+
+### I don't see the Typos & grammar column on the Posts list.
+
+Check **Screen Options** at the top of the list: the column can be hidden there. If your site uses Admin Columns, it shows only the columns saved in its settings, so a new plugin's column stays hidden until you add it: Settings → Admin Columns → Posts, click **Add Column**, choose **Typos & grammar** and save. The column shows a post's result only to people who can edit that post.
+
+### What does Check on the Posts list do?
+
+It checks a post's typos and grammar without opening it: the same check as **Check this post** in the editor, without Editor's Notes. It shows on posts that have never been checked, once an API key is set, to people who can edit the post (not on password-protected posts). The result replaces the button. Click several and they run one at a time, in order. With Editor's Notes on, it doesn't count toward a post's check limit, only toward the cap on all checks (three times the limit). With notes off, or for a post too short for them, it counts like the editor's check. The next **Check this post** in the editor reuses that typo result if the post hasn't changed, and writes the Editor's Notes.
 
 ### Can I paste the suggestions?
 
@@ -180,8 +197,104 @@ With OpenAI, requests run in OpenAI's background mode, which means OpenAI keeps 
 2. The check limit, with the time the post can be checked again.
 3. Settings: provider, model, Effort, the check limit, and Editor's Notes.
 4. The Costs page, with typo checks and Editor's Notes listed separately.
+5. The typos marked in the post, with a Show button beside each fix.
+6. The Posts list's Typos & grammar column, with Check on a post never checked.
 
 ## Changelog
+
+### 2.11.0
+**Headline typos are highlighted in the classic editor.**
+- **The title field is marked too.** A typo fix in the headline now gets the same highlight in the classic editor's title field as the story's typos get in the Visual and Code (Text) tabs. Before, a headline fix had only its Show button there. (The block editor already marked the headline.)
+- **Display only, as before.** The highlight is drawn over the field, never into it: nothing is added to the headline you save. It follows the field as a long headline scrolls, clicks go straight through to the field, and it goes as soon as you type the fix. Settings → **Mark the typos in the post** turns it off with the rest.
+
+### 2.10.1
+**Fixes from a review of 2.10.0.**
+- **Fixed: with Editor's Notes off, the list's Check didn't count toward the limit.** With notes off (or a post too short for them), a typo check is the whole of a check, so the list's now counts like the editor's. Before, a request made to look like the list's could check a post three times as often as the limit allows.
+- **Fixed: a post trashed after the list loaded could still be checked** from its Check button. Copydesk now refuses posts in the trash.
+- **Fixed: a Quick Edit save while a post's check was waiting or running** left that row showing Check, and the result went to the row Quick Edit had replaced. The result now lands on the redrawn row, and its Check joins the check already under way instead of starting another.
+- **Fixed: two people clicking Check on the same post at the same moment:** the first was told "This check has expired". It now waits for the other check and shows its result.
+- **Fixed: a title with a "<" that isn't a tag** (such as "Profits <5% of revenue") was cut short in the button's name for screen readers.
+
+### 2.10.0
+**Check from the Posts list.**
+- **A Check button for posts never checked.** In the Posts list's **Typos & grammar** column, a post that's never been checked now has a **Check** button in place of the dash. It checks the post's typos and grammar (not Editor's Notes) without opening it, and the result replaces the button. It shows once an API key is set, only to people who can edit the post, and not on password-protected posts.
+- **One at a time.** Click Check on several posts and they wait their turn ("Waiting…"), so the list never sends a burst of requests. A check that takes longer than usual says "Still checking…" and finishes on its own.
+- **It doesn't use up the limit.** Like a typo-only re-check, it counts only toward the cap on all checks (three times the limit). (2.10.1: with Editor's Notes off, it counts like the editor's check.) The next **Check this post** in the editor reuses its typo result if the post hasn't changed, and writes the Editor's Notes.
+- **Keyboard and screen readers:** the button is named for its post ("Check typos and grammar: …"), the result is announced, and focus moves to it.
+
+### 2.9.1
+**Fixes from a review of 2.8.0 and 2.9.0** (the first three are also in 2.8.1).
+- **Fixed: a check limit of 7 or more never stopped typo re-checks.** Copydesk remembered only a post's last 20 checks, so the cap on all checks (three times the limit) could never be reached, and each typo-only re-check pushed a counted check out, letting **Write new notes** run again too soon.
+- **Fixed: a check stopped seconds in could free up the limit.** A check whose requests all fail doesn't count, and a request the host cut off counts as failed. One the page reported cut off within seconds, while it was still running, now counts; one the host stopped after 25 seconds or more is still free.
+- **Fixed: in the classic editor, edits typed in the Text tab before switching to Visual were taken as saved.** For a writer whose last tab was Text, the first switch to Visual made Copydesk think those edits were saved, so the check ran on the old version without a word. It now waits for a save.
+- **Fixed: the old request records could be moved in twice,** listing some requests a second time at no cost, when two admin pages opened at the same moment after the update. And requests still running on the old version during the update are now moved in when the Costs page opens.
+
+### 2.9.0
+**One record of each AI request.**
+- **Every request in one place.** Copydesk kept three records of its AI requests: their costs in a table, how each went in a list, and how long each took in another. It now keeps one row per request in the cost table, with what it cost, how it went, who started it and how long it took, so two requests finishing together can no longer lose an entry. The first admin page after the update moves the old records in. Costs and totals don't change.
+- **Recent AI requests lists every request.** The Costs page now lists Claude's requests and requests sent directly too, and requests that cost nothing (lost, sent again, failed), newest first. Who started each request is kept with it, shown only to admins and removed when the plugin is deleted.
+- **Old code removed.** Code kept only for checks started by versions before 2.5 and for the one-time upgrade from 1.x is gone. A site still on 1.x keeps its API key and model when it updates, but Editor's Notes start on there; turn them off in Settings if you don't want them.
+
+### 2.8.1
+**Fixes from a review of 2.8.0.**
+- **Fixed: a check limit of 7 or more never stopped typo re-checks.** Copydesk remembered only a post's last 20 checks, so the cap on all checks (three times the limit) could never be reached, and each typo-only re-check pushed a counted check out, letting **Write new notes** run again too soon.
+- **Fixed: a check stopped seconds in could free up the limit.** A check whose requests all fail doesn't count, and a request the host cut off counts as failed. One the page reported cut off within seconds, while it was still running, now counts; one the host stopped after 25 seconds or more is still free.
+- **Fixed: in the classic editor, edits typed in the Text tab before switching to Visual were taken as saved.** For a writer whose last tab was Text, the first switch to Visual made Copydesk think those edits were saved, so the check ran on the old version without a word. It now waits for a save.
+
+### 2.8.0
+**Re-checks keep the notes, and the box says more.**
+- **Unsaved edits hold the check.** If the post has edits that aren't saved, clicking **Check this post** sends nothing and asks you to save first, so no check is spent on old text. A **Check the saved version anyway** link checks what's saved. The classic editor now knows reliably when there are edits that aren't saved: before, it often missed them, because WordPress's own autosave reset the flag it read.
+- **A re-check keeps the Editor's Notes.** Checking a post again checks the typos and leaves its notes as they are, so the paragraphs a writer is pasting don't change under them. Click **Write new notes** in the box for a fresh set, or choose **Write new notes every time** under **When a post is checked again** in Settings for the old behaviour.
+- **Re-checks and failed checks don't use up the limit.** A typo-only re-check and a check whose requests all failed no longer count toward a post's check limit. Every check still counts toward three times the limit.
+- **A failed notes request keeps the earlier notes.** The error shows, with the earlier notes under it.
+- **Long posts say they were only partly checked.** The box says "Only the first N words were checked" and the Posts list says **Partly checked**. Posts are now cut at 40,000 characters (about 6,700 words; 20,000 before), set under **Longest text checked** in Settings. Editor's Notes read the same amount.
+- **Prices you can see and set.** Under each model, Settings shows the price its costs are estimated with, and warns when Copydesk doesn't know the model. Enter your own prices there; they apply to checks from then on.
+
+### 2.7.3
+**Fixes from a review of the whole plugin.**
+- **Fixed: a very long quote emptied the typo check.** A story with one quote block of about 25,000 characters or more (a reprinted statement, ruling or transcript of 4,000 words or so) was sent with no text at all apart from its headline. It came back Clean, the check was still paid for, and later checks reused that Clean result. The quote is now left out on its own, as before, and the rest of the story is checked. Should the text ever fail to prepare for another reason, the check stops and says so, and nothing is sent.
+- **Fixed: a backslash in a fix disappeared.** A fix quoting text with a backslash (a Windows file path, say, or a shrug emoticon) showed it without the backslash, so the words couldn't be marked in the post.
+- **Fixed: a false "the server may have cut the request off".** When the page and the background backstop collected the same finished check at the same moment, the page could show that error. Moments later the real result was saved, and a writer who clicked again paid for a second check. The page now waits for the result.
+- **Fixed: a check the host stopped could go uncollected.** If the host stopped a part's request just after OpenAI had started the job, nothing collected that job, so its cost never reached the Costs page or the monthly limit. The backstop is now set the moment the job starts.
+- **The backstop no longer pauses scheduled tasks.** It used to wait up to 10 seconds on each check still running, holding up the site's other scheduled tasks, scheduled posts included. It now looks once and comes back a minute later.
+- **API keys stay out of the Settings page.** The key field is now always empty and shows only the saved key's last 4 characters. Leave it empty to keep the key, type a new one to replace it, or tick **Remove the saved key**.
+- **Less kept about who ran a check.** Each check no longer stores the ID of the user who ran it on the post (nothing used it). The Recent AI requests log still shows who ran each request.
+
+### 2.7.2
+**A new look, and a truer first estimate for the progress bar.**
+- **New look.** Copydesk has a new owl logo. The Settings and Costs pages show it with the Copydesk name, the admin menu shows the owl (in your admin colour scheme's colours), and the pages use Copydesk's own evergreen and copper. In the editor, Editor's Notes' paragraphs to add are marked in the same evergreen.
+- **Fixed: the bar ran ahead on typo checks after the upgrade.** Until your site has its own check times, the bar goes by the checks in the Recent AI requests log. 2.7.1 used OpenAI's own time for each one, which leaves out sending the request and collecting the result. For typo checks that came to 2–3 seconds when writers really waited 4–6. The bar got most of the way almost at once, and could say "Taking longer than usual" just before a normal result arrived. It now uses each request's whole wait.
+- **Results collected late are left out** of that starting point: when the AI had finished long before anyone picked the result up (you'd left the page), that wait isn't counted. The bar's own record already worked this way.
+- A site already on 2.7.1 keeps the times it has. They correct themselves as new checks finish, within a few checks.
+
+### 2.7.1
+**A progress bar while a check runs.**
+- **A full-width progress bar** under **Check this post** replaces the spinner. The AI doesn't say how far along it is, so the bar goes by how long checks usually take on your site: about 90% of the way at the usual time, then slower. A line under it says how long that is ("Usually takes about 25 seconds."). Until a few checks have finished with the current model and Effort, it goes by a rough guess and doesn't claim a usual time.
+- **Taking longer than usual.** At twice the usual time the bar stops measuring: it moves back and forth, and its line says so. When the check ends, the bar fills completely for a moment, then goes. A failed check doesn't fill it.
+- **Reload mid-check** and the bar picks up where it was.
+- **Accessible:** screen readers get a progress bar that isn't announced as it moves. With reduced motion turned on, it doesn't glide or sweep. In Windows High Contrast it uses the system colours.
+- **A small record of check times.** The site keeps how long its last 20 checks of each part took: the model, the Effort and the seconds, nothing else. A site already using OpenAI's background requests starts with the times from its Recent AI requests log.
+- **Fixed: Find in the classic Code tab.** The browser's Find (Ctrl+F / ⌘F) counted each word twice there. It could also jump to the invisible copy of the text under the marks, scrolling the marks out of line with the words. The marks layer now has no text for Find to see, and it moves back into place if anything scrolls it.
+- **Fixed before release, from a review:**
+  - If a result is picked up long after the AI finished (you left the page and came back), that check's time isn't kept. It used to count as one very slow check, which made the bar crawl on the next few checks.
+  - In a right-to-left admin (Arabic, Hebrew, Persian), the "longer than usual" bar no longer slides out of sight.
+  - With the Sunrise or Midnight colour scheme on WordPress before 7.1, the bar uses the scheme's darker shade, so it stands out from its track.
+  - In the classic Code tab, an invisible NUL character pasted into the post no longer pushes the marks after it on that line out of place.
+
+### 2.7.0
+**The typos, marked in the post.**
+- **See each typo where it is.** The words each typo fix points to are highlighted in the post while you edit — in the block editor (title included), and in the classic editor's title field (since 2.11.0) and its Visual and Code (Text) tabs. Every place the words appear is marked, whole words only and case as written; a quotation inside a blockquote isn't (the typo check skips those). A story that contradicts itself has both versions marked in a second colour.
+- **Show.** Each fix in the box gets a **Show** button — **Show (2)** when its words are in two places — that selects them in the post, one place per click, so you can type the fix straight over them. In the block editor the sidebar stays on the Copydesk box.
+- **Display only.** The marks are drawn over the post, never into it: nothing is added to what you save or publish, and a typo you fix loses its mark (and its Show button) as you type. Settings → **Mark the typos in the post** turns them off.
+- **A Typos & grammar column on the Posts list.** Each post shows its last result — **Clean**, **N to fix**, or **Error**, or a dash if it was never checked — and "Edited since the check" when the count may be out of date. It reads only what's stored, so the list costs nothing; each user can hide it under Screen Options. It shows results only for posts you can edit.
+- **Fixed before release, from a review:**
+  - A very long post (tens of thousands of words) no longer makes the editor pause each time you stop typing.
+  - Accents stored as a letter plus a separate accent mark (pasted from some PDFs, say) are found and marked too.
+  - With **Show template** on in the block editor, the headline and the story are found where they are, and the template's header and footer are left alone.
+  - If you click somewhere else right after Show, what you type goes where you clicked.
+  - In the classic Code tab, the toolbar stays above the marks as a long post scrolls, and in Windows High Contrast the marks no longer hide what you type.
+  - A typo fix whose words are written-out HTML (a post about `<p>` tags, say) shows them as written and marks them.
+  - From 2.6.3: when the background task finishes several posts' requests that OpenAI never started, it sends only one of them again the ordinary way; each of the others goes at its next run, so one background run doesn't make several long requests in a row.
 
 ### 2.6.3
 **A request OpenAI never starts is sent again.**
@@ -420,6 +533,39 @@ Security & cost hardening:
 - Structured-output typo scanning via the OpenAI Responses API; admin page, meta box, and Posts list column.
 
 ## Upgrade Notice
+
+### 2.11.0
+Headline typos are now highlighted in the classic editor's title field, as the story's are. Display only; no settings change.
+
+### 2.10.1
+Posts never checked get a Check button in the Posts list's Typos & grammar column: it checks typos and grammar (not Editor's Notes) without opening the post. With fixes from a review of 2.10.0. No settings change. Sites using Admin Columns show the column only once it's added there.
+
+### 2.10.0
+Posts never checked get a Check button in the Posts list's Typos & grammar column: it checks typos and grammar (not Editor's Notes) without opening the post. No settings change. Sites using Admin Columns show the column only once it's added there.
+
+### 2.9.1
+Fixes from a review: a check limit of 7 or more now stops checks, a check stopped seconds in no longer frees up the limit, and in the classic editor, edits made in the Text tab before switching to Visual wait for a save.
+
+### 2.9.0
+Copydesk now keeps one record of each AI request, in its cost table: the first admin page after the update adds columns to the table and moves the recent-requests list and the progress bar's times into it. Costs and totals don't change. Recent AI requests now lists every request, Claude's included.
+
+### 2.8.1
+Fixes from a review: a check limit of 7 or more now stops checks, a check stopped seconds in no longer frees up the limit, and in the classic editor, edits made in the Text tab before switching to Visual wait for a save.
+
+### 2.8.0
+Checking a post again now keeps its Editor's Notes and checks typos only; click **Write new notes** in the box for new ones, or choose **Write new notes every time** in Settings. A check of a post with edits that aren't saved now waits for a save. Long posts are cut at 40,000 characters instead of 20,000 (change it in Settings), so the longest posts cost a little more to check; a post longer than 20,000 characters shows as edited since its last check until it's checked again.
+
+### 2.7.3
+Fixes from a review: a very long quote no longer empties the typo check, backslashes survive in fixes, and no false "cut off" error. The Settings page no longer shows your saved API key: leave the field empty to keep it.
+
+### 2.7.2
+Copydesk has a new owl logo and colours. The progress bar's first estimate now counts the whole wait for each recent check, so it no longer runs ahead on typo checks.
+
+### 2.7.1
+A full-width progress bar replaces the spinner while a check runs. It shows how long checks usually take on your site. The browser's Find no longer counts words twice in the classic Code tab.
+
+### 2.7.0
+The typos are highlighted in the post while you edit, with a Show button on each fix, and the Posts list has a Typos & grammar column. The highlights are never saved or published.
 
 ### 2.6.3
 A request OpenAI leaves waiting in its queue is sent again the ordinary way after 30 seconds, and typo checks stop after 3 minutes.

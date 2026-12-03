@@ -17,6 +17,41 @@ jQuery(function($){
     notes: 'The AI is still writing — the notes appear here when they’re ready.'
   };
 
+  /* 2.7.1: the progress bar, in place of the spinner. The AI says nothing
+   * until it's done, so the bar measures time: it fills toward how long a
+   * part usually takes on this site (the box's data-usual — or, until a few
+   * checks have finished, a guess), EQA_BAR_AT of the way at that time and
+   * ever slower after. Past twice that time it says so and just moves. It
+   * shows full for a moment when the check ends. */
+  var EQA_BAR_MS = 250, EQA_BAR_DONE_MS = 700, EQA_BAR_AT = 0.9;
+  var EQA_GUESS = { typos: 15, notes: 45 };
+  var EQA_LONG_KNOWN = 'Taking longer than usual — the results appear below when they’re ready.';
+  var EQA_LONG_GUESS = 'Still working — the results appear below when they’re ready.';
+  var EQA_UNSAVED = 'This post has edits that aren’t saved. Save it, then check — Copydesk checks the saved version.';
+
+  // How far along (0–1) a part is after secs, when it usually takes T (> 0).
+  function eqaProgress(secs, T){
+    if(secs <= T){ return EQA_BAR_AT * secs / T; }
+    return EQA_BAR_AT + (0.98 - EQA_BAR_AT) * (1 - Math.exp(-(secs - T) / T));
+  }
+
+  // "a few seconds", "about 25 seconds", "about a minute", "about 3 minutes".
+  function eqaAbout(secs){
+    secs = Math.max(0, +secs || 0);
+    if(secs < 10){ return 'a few seconds'; }
+    if(secs < 55){ return 'about ' + (secs < 20 ? Math.round(secs) : Math.round(secs / 5) * 5) + ' seconds'; }
+    if(secs < 90){ return 'about a minute'; }
+    return 'about ' + Math.round(secs / 60) + ' minutes';
+  }
+
+  // The usual times, from data-usual (JSON) or a reply: {} when unreadable.
+  function eqaUsual(raw){
+    try {
+      var u = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return (u && typeof u === 'object') ? u : {};
+    } catch(err){ return {}; }
+  }
+
   function eqaPost(data, timeout){
     return $.ajax({ url: OGM_EQA.ajax_url, method: 'POST', dataType: 'json', timeout: timeout || 30000, data: data });
   }
@@ -37,20 +72,70 @@ jQuery(function($){
       (part === 'notes' ? 'a lower Effort or a faster model' : 'a faster model') + ' in Copydesk → Settings finishes sooner.';
   }
 
-  // True when the editor holds changes that aren't saved yet — a check reads
-  // the saved post, so the writer should know their latest edits are left out.
+  /* Unsaved edits (2.8.0). A check reads the saved post, so a click with
+   * edits that aren't saved yet is held until the writer saves (or chooses
+   * to check the saved version anyway). The block editor knows
+   * (isEditedPostDirty). In the classic editor TinyMCE's own flag isn't
+   * enough: WordPress's autosave clears it every few seconds while the edits
+   * are still unsaved. So the box keeps its own copy of the title and text
+   * as saved — taken as TinyMCE starts and again a second later, the way
+   * core's autosave takes its own (TinyMCE writes the text in its own form,
+   * so a copy from before it started would differ from a click's) — and
+   * compares on each click. An autosave that writes the
+   * post itself (the author's own draft: data-autosave-saves) moves that
+   * copy on to what it sent. */
+  var eqaSaved = null; // classic editor: {title, content} as saved; null elsewhere
+
+  // The classic editor's title and text now. save() copies TinyMCE into the
+  // textarea; set_dirty false keeps the editor's own unsaved flag (and so
+  // WordPress's "leave page?" warning) as it was.
+  function eqaClassicNow(){
+    var ed = null;
+    try { ed = window.tinymce && typeof window.tinymce.get === 'function' ? window.tinymce.get('content') : null; } catch(err){}
+    try { if(ed && !ed.isHidden()){ ed.save({ set_dirty: false }); } } catch(err){}
+    return { title: String($('#title').val() || ''), content: String($('#content').val() || '') };
+  }
+  function eqaClassicSnap(){ eqaSaved = eqaClassicNow(); }
+
   function eqaEditorDirty(){
+    if(eqaSaved){
+      var now = eqaClassicNow();
+      return now.title !== eqaSaved.title || now.content !== eqaSaved.content;
+    }
     try {
       if(window.wp && wp.data && wp.data.select && wp.data.select('core/editor')){
         return !!wp.data.select('core/editor').isEditedPostDirty();
       }
     } catch(err){}
-    try {
-      if(window.wp && wp.autosave && wp.autosave.server && typeof wp.autosave.server.postChanged === 'function'){
-        return !!wp.autosave.server.postChanged();
-      }
-    } catch(err){}
     return false;
+  }
+
+  if($('form#post textarea#content').length){
+    eqaClassicSnap();
+    // 2.8.1 review: a writer whose last tab was Text opens the post there,
+    // and TinyMCE starts only on the first switch to Visual. Edits made
+    // before that switch aren't saved, so the copy is retaken in TinyMCE's
+    // form only while the text and title still match the saved copy.
+    var eqaSnapLater = function(){
+      var raw = { title: String($('#title').val() || ''), content: String($('#content').val() || '') };
+      if(eqaSaved && (raw.title !== eqaSaved.title || raw.content !== eqaSaved.content)){ return; }
+      eqaClassicSnap(); setTimeout(eqaClassicSnap, 1000);
+    };
+    $(document).on('tinymce-editor-init', function(event, editor){
+      if(editor && editor.id === 'content'){ eqaSnapLater(); }
+    });
+    try {
+      var eqaEd = window.tinymce && typeof window.tinymce.get === 'function' ? window.tinymce.get('content') : null;
+      if(eqaEd && eqaEd.initialized){ eqaSnapLater(); } // TinyMCE started before this script
+    } catch(err){}
+    var eqaSending = null;
+    $(document).on('before-autosave', function(event, data){
+      eqaSending = data ? { title: String(data.post_title || ''), content: String(data.content || '') } : null;
+    });
+    $(document).on('after-autosave', function(event, data){
+      if(eqaSending && data && data.success && $('.ogm-eqa-box[data-autosave-saves="1"]').length){ eqaSaved = eqaSending; }
+      eqaSending = null;
+    });
   }
 
   // A limit state, stamped with when it arrived (retry_in counts from then).
@@ -118,8 +203,13 @@ jQuery(function($){
     var b = {
       postId: $box.data('post-id'),
       $btn: $box.find('.ogm-eqa-check'),
-      $spin: $box.find('.ogm-eqa-actions .spinner'),
+      $bar: $box.find('.ogm-eqa-progress'),
+      $track: $box.find('.ogm-eqa-progress-track'),
+      $fill: $box.find('.ogm-eqa-progress-fill'),
+      $note: $box.find('.ogm-eqa-progress-note'),
       $status: $box.find('.ogm-eqa-status'),
+      $anyway: $box.find('.ogm-eqa-anyway-row'), // 2.8.0: "Check the saved version anyway"
+      held: null,                                 // …and the check it would start
       $limit: $box.find('.ogm-eqa-limit'),
       $blanks: $box.find('.ogm-eqa-blanks'),
       running: {},   // part → true until its result is shown
@@ -129,11 +219,22 @@ jQuery(function($){
       limit: null,
       pollTimer: null,
       pollTries: 0,
-      retryTimer: null
+      retryTimer: null,
+      // 2.7.1: the progress bar
+      usual: eqaUsual($box.attr('data-usual')),
+      since: {},     // part → when it started (ms)
+      ran: false,    // a part ran in this check
+      failed: false, // …and one ended in an error
+      barTimer: null,
+      barHideTimer: null,
+      barPct: -1,
+      barText: null,
+      barLong: null
     };
 
     b.section = function(part){ return $box.find('.ogm-eqa-section[data-part="' + part + '"]'); };
     b.say = function(part, msg, isError){
+      if(isError){ b.failed = true; }
       b.section(part).find('.ogm-eqa-section-status').toggleClass('is-error', !!isError).text(msg || '');
     };
     b.render = function(part, d){
@@ -145,6 +246,10 @@ jQuery(function($){
         var wasOpen = !!$body.find('details.ogm-eqa-more').prop('open');
         var focusAt = eqaFocusAt($body);
         $body.html(d.html);
+        // 2.7.0: mark the new fixes' words in the post, and give each its
+        // Show button, before focus goes back to the same control.
+        var marks = typeof window !== 'undefined' ? window.OGM_EQA_MARKS : null;
+        if(part === 'typos' && marks){ try { marks.refresh(); } catch(err){} }
         if(wasOpen){ $body.find('details.ogm-eqa-more').prop('open', true); }
         if(focusAt >= 0){
           var el = $body.find(EQA_FOCUSABLE).get(focusAt);
@@ -156,16 +261,23 @@ jQuery(function($){
     };
     // A part finished: show its result and announce what it found.
     b.finish = function(part, d){
+      if(d && d.status === 'error'){ b.failed = true; }
       b.render(part, d);
       b.say(part, '');
       b.section(part).find('.ogm-eqa-section-done').text(eqaSummary(part, d));
       b.end(part);
     };
-    b.begin = function(part){
+    // since: seconds the part has already been running (a page opened
+    // mid-check, or a check that joins a running one).
+    b.begin = function(part, since){
       b.running[part] = true;
+      b.since[part] = Date.now() - Math.max(0, parseFloat(since) || 0) * 1000;
+      b.ran = true;
       b.section(part).addClass('is-running');
       b.section(part).find('.ogm-eqa-section-done').text('');
-      b.say(part, EQA_WORKING[part]);
+      // 2.7.1: with a usual time on the bar's line, the notes don't also
+      // guess "up to a minute".
+      b.say(part, part === 'notes' && b.usual.notes && b.usual.notes.expect > 0 ? 'Writing notes…' : EQA_WORKING[part]);
     };
     b.end = function(part){
       delete b.running[part];
@@ -173,7 +285,61 @@ jQuery(function($){
       b.section(part).removeClass('is-running');
       if($.isEmptyObject(b.running)){ b.idle(); }
     };
-    b.busy = function(){ b.$btn.prop('disabled', true); b.$spin.addClass('is-active'); };
+    b.busy = function(){ b.$btn.prop('disabled', true); b.barStart(); };
+
+    /* The progress bar (2.7.1). It follows the running part that's least
+     * far along; its line says how long that part usually takes. */
+    b.barStart = function(){
+      if(b.barHideTimer){ clearTimeout(b.barHideTimer); b.barHideTimer = null; }
+      if(b.barTimer){ clearTimeout(b.barTimer); b.barTimer = null; }
+      b.$bar.removeClass('is-done').removeClass('is-long').addClass('is-active').prop('hidden', false);
+      b.barPct = -1; b.barText = null; b.barLong = null;
+      b.barTick();
+    };
+    b.barTick = function(){
+      b.barTimer = null;
+      var now = Date.now(), low = null;
+      $.each(b.running, function(part){
+        var u = b.usual[part] && b.usual[part].expect > 0 ? b.usual[part] : null;
+        var T = u ? +u.expect : (EQA_GUESS[part] || 30);
+        var secs = Math.max(0, (now - (b.since[part] || now)) / 1000);
+        var p = eqaProgress(secs, T);
+        if(!low || p < low.p){ low = { p: p, long: secs > 2 * T, u: u }; }
+      });
+      b.barDraw(low);
+      b.barTimer = setTimeout(b.barTick, EQA_BAR_MS);
+    };
+    b.barDraw = function(low){
+      var long = !!(low && low.long), pct = low ? Math.min(98, Math.round(low.p * 100)) : 0;
+      var text = long ? (low.u ? EQA_LONG_KNOWN : EQA_LONG_GUESS) : (low && low.u ? 'Usually takes ' + eqaAbout(low.u.typical) + '.' : '');
+      if(long !== b.barLong){
+        b.barLong = long;
+        b.$bar.toggleClass('is-long', long);
+        // Past the usual time the bar has no measure: an indeterminate bar.
+        if(long){ b.$track.removeAttr('aria-valuenow').attr('aria-valuetext', text); }
+        else { b.$track.removeAttr('aria-valuetext'); b.barPct = -1; }
+      }
+      if(!long && pct !== b.barPct){ b.barPct = pct; b.$fill.css('width', pct + '%'); b.$track.attr('aria-valuenow', pct); }
+      if(text !== b.barText){ b.barText = text; b.$note.text(text); }
+    };
+    // The check is over: full for a moment, unless nothing ran or a part failed.
+    b.barStop = function(ok){
+      if(b.barTimer){ clearTimeout(b.barTimer); b.barTimer = null; }
+      b.$bar.removeClass('is-active').removeClass('is-long');
+      b.$track.removeAttr('aria-valuetext');
+      b.barLong = null;
+      if(!ok){ b.barHide(); return; }
+      b.$bar.addClass('is-done');
+      b.barPct = 100; b.$fill.css('width', '100%'); b.$track.attr('aria-valuenow', 100);
+      if(b.barText !== ''){ b.barText = ''; b.$note.text(''); }
+      b.barHideTimer = setTimeout(b.barHide, EQA_BAR_DONE_MS);
+    };
+    b.barHide = function(){
+      if(b.barHideTimer){ clearTimeout(b.barHideTimer); b.barHideTimer = null; }
+      b.$bar.prop('hidden', true).removeClass('is-done');
+      b.barPct = 0; b.$fill.css('width', '0%'); b.$track.attr('aria-valuenow', 0);
+      if(b.barText !== ''){ b.barText = ''; b.$note.text(''); }
+    };
     // The [TK: …] blanks still in the saved post (from a start or status reply).
     b.showBlanks = function(bl){
       if(!bl){ return; }
@@ -185,6 +351,7 @@ jQuery(function($){
     // refreshes the blanks line and, unless a check is running, the
     // sections, so a result the save made stale says so.
     b.afterSave = function(){
+      if(b.held){ b.unhold(); b.$status.text(''); } // saved: the hold's advice is done
       eqaPost({ action: 'ogm_eqa_check_status', nonce: OGM_EQA.check_nonce, post_id: b.postId }).done(function(resp){
         var st = resp && resp.success && resp.data;
         if(!st){ return; }
@@ -196,7 +363,7 @@ jQuery(function($){
       });
     };
     b.idle = function(){
-      b.$spin.removeClass('is-active');
+      b.barStop(b.ran && !b.failed);
       if(b.pollTimer){ clearTimeout(b.pollTimer); b.pollTimer = null; }
       b.applyLimit();
     };
@@ -228,16 +395,35 @@ jQuery(function($){
       }
     };
 
-    b.check = function(){
+    // 2.8.0: hold a check while the editor has unsaved edits; nothing is sent.
+    b.hold = function(opts){
+      b.held = opts;
+      b.$status.removeClass('is-error').text(EQA_UNSAVED);
+      b.$anyway.prop('hidden', false);
+    };
+    b.unhold = function(){
+      b.held = null;
+      b.$anyway.prop('hidden', true);
+    };
+
+    // opts (2.8.0): anyway — check the saved version despite unsaved edits;
+    // notes: 'new' — the notes section's Write new notes.
+    b.check = function(opts){
+      opts = opts || {};
       if(b.$btn.prop('disabled') || b.starting || !$.isEmptyObject(b.running)){ return; }
-      var unsaved = eqaEditorDirty();
+      if(!opts.anyway && eqaEditorDirty()){ b.hold(opts); return; }
+      var fresh = opts.notes === 'new';
+      b.unhold();
       b.hadFocus = eqaFocused(b.$btn.get(0));
       b.starting = true;
+      b.since = {}; b.ran = false; b.failed = false;
       b.busy();
       $box.find('.ogm-eqa-section-status').removeClass('is-error').text('');
-      b.$status.removeClass('is-error').text(unsaved ? 'Edits since your last save may not be included — Copydesk checks the last saved version. Save first to be sure.' : '');
+      b.$status.removeClass('is-error').text('');
 
-      eqaPost({ action: 'ogm_eqa_check', nonce: OGM_EQA.check_nonce, post_id: b.postId }).done(function(resp){
+      var data = { action: 'ogm_eqa_check', nonce: OGM_EQA.check_nonce, post_id: b.postId };
+      if(fresh){ data.notes = 'new'; }
+      eqaPost(data).done(function(resp){
         b.starting = false;
         var d = resp && resp.data;
         if(!(resp && resp.success && d)){
@@ -248,10 +434,12 @@ jQuery(function($){
         b.checkId = d.check_id || '';
         if(d.state && d.state.limit){ b.limit = eqaStamp(d.state.limit); }
         if(d.state){ b.showBlanks(d.state.blanks); }
+        if(d.state && d.state.usual){ b.usual = eqaUsual(d.state.usual); }
         $.each(d.parts || {}, function(part, how){
           if(!b.section(part).length){ return; }
           if(how === 'run' || how === 'attach'){
-            b.begin(part);
+            // Joining a part already running: the bar starts where it is.
+            b.begin(part, how === 'attach' && d.state && d.state[part] ? d.state[part].since : 0);
             if(how === 'run'){ b.runPart(part); }
             return;
           }
@@ -265,7 +453,11 @@ jQuery(function($){
       }).fail(function(xhr){
         b.starting = false;
         var j = xhr && xhr.responseJSON;
-        if(j && j.data && j.data.limited){
+        if(j && j.data && j.data.limited && fresh){
+          // 2.8.0: new notes are limited, a typo re-check may not be — say
+          // so under the notes and leave the button as it was.
+          b.say('notes', j.data.message || '');
+        } else if(j && j.data && j.data.limited){
           b.limit = eqaStamp(j.data);
         } else {
           b.$status.addClass('is-error').text(eqaXhrMessage(xhr) || 'Could not reach the server. Please try again.');
@@ -285,6 +477,8 @@ jQuery(function($){
           delete b.inflight[part];
           var d = resp && resp.data;
           if(resp && resp.success && d){
+            // 2.8.0: the limit after this part (the start's came before it ran).
+            if(d.limit){ b.limit = eqaStamp(d.limit); }
             if(d.pending){ b.say(part, EQA_STILL[part]); b.watch(); return; }
             b.finish(part, d);
             return;
@@ -372,7 +566,7 @@ jQuery(function($){
     if(retry > 0){ b.limit = eqaStamp({ limited: true, retry_in: retry, message: b.$limit.text() }); }
     // A part was still running when the page loaded (e.g. a reload mid-check):
     // watch for its result.
-    $box.find('.ogm-eqa-section[data-pending="1"]').each(function(){ b.begin($(this).data('part')); });
+    $box.find('.ogm-eqa-section[data-pending="1"]').each(function(){ b.begin($(this).data('part'), $(this).attr('data-since')); });
     if(!$.isEmptyObject(b.running)){
       b.busy();
       b.pollTries = EQA_POLL_TRIES;
@@ -387,6 +581,162 @@ jQuery(function($){
     e.preventDefault();
     var b = $(this).closest('.ogm-eqa-box').data('eqa');
     if(b){ b.check(); }
+  });
+  // 2.8.0: check the saved version despite unsaved edits (the held check).
+  $(document).on('click', '.ogm-eqa-anyway', function(e){
+    e.preventDefault();
+    var b = $(this).closest('.ogm-eqa-box').data('eqa');
+    if(b){ b.check($.extend({}, b.held || {}, { anyway: true })); }
+  });
+  // 2.8.0: notes are kept on a re-check; this asks for a fresh set.
+  $(document).on('click', '.ogm-eqa-new-notes', function(e){
+    e.preventDefault();
+    var b = $(this).closest('.ogm-eqa-box').data('eqa');
+    if(b){ b.check({ notes: 'new' }); }
+  });
+
+  /* ---- The Posts list: Check a post never checked (2.10.0) ----
+   * Its Typos & grammar cell (.ogm-eqa-col) has a Check button. A click runs
+   * typos & grammar only — the box's Check this post writes the notes, and
+   * reuses this result while the post is unchanged — with the box's own
+   * requests: the start (only: typos), the part, and free status checks
+   * while an OpenAI background job runs or a proxy gave up waiting. Each
+   * reply carries the post's new cell (cell: 1), which replaces the old one.
+   * One check at a time on the page: later clicks wait their turn. While a
+   * button waits or runs it is aria-disabled, not disabled, so a keyboard
+   * user's focus stays on it; when the new cell replaces it, focus moves to
+   * the cell — unless it has gone somewhere else meanwhile.
+   * 2.10.1 review: a Quick Edit save redraws its row — a new cell, a new
+   * Check — so each step finds the post's cell as the page has it now, and
+   * a Check on a post already waiting or running joins that check. */
+  var eqaList = { queue: [], busy: false, ids: {} };
+
+  function eqaSpeak(msg){
+    try { if(window.wp && wp.a11y && typeof wp.a11y.speak === 'function'){ wp.a11y.speak(msg); } } catch(err){}
+  }
+
+  // The post's cell on the page now, else the one we had.
+  function eqaListCell(postId, $old){
+    var $live = $('.ogm-eqa-col').filter(function(){ return $(this).attr('data-post-id') === postId; });
+    return $live.length ? $live.first() : $old;
+  }
+
+  function eqaListNext(){
+    if(eqaList.busy || !eqaList.queue.length){ return; }
+    eqaList.busy = true;
+    var $col = eqaList.queue.shift(), postId = $col.attr('data-post-id');
+    eqaList.ids[postId] = 'running';
+    eqaListCheck($col, function(){
+      delete eqaList.ids[postId];
+      eqaList.busy = false;
+      eqaListNext();
+    });
+  }
+
+  function eqaListCheck($col, done){
+    var postId = $col.attr('data-post-id'), title = $col.attr('data-title') || '';
+    var tries = EQA_POLL_TRIES, ended = false;
+    // Says msg in the post's cell (its button kept off) — the cell as it is now.
+    function say(msg, isError){
+      $col = eqaListCell(postId, $col);
+      title = $col.attr('data-title') || title;
+      $col.find('.ogm-eqa-col-check').attr('aria-disabled', 'true');
+      $col.find('.ogm-eqa-col-status').toggleClass('is-error', !!isError).text(msg);
+    }
+    // Ended with no new cell: say why, and offer the button again.
+    function stop(msg){
+      if(ended){ return; }
+      ended = true;
+      say(msg, true);
+      $col.find('.ogm-eqa-col-check').removeAttr('aria-disabled');
+      eqaSpeak(title + ': ' + msg);
+      done();
+    }
+    function finish(d){
+      if(ended){ return; }
+      if(!d || typeof d.cell !== 'string' || $.trim(d.cell) === ''){ stop('Checked — reload the page to see the result.'); return; }
+      // Nothing stored after all: a newer check of the post took over (a 409
+      // on the part) and never ran. The cell would only offer Check again.
+      if(d.cell.indexOf('ogm-eqa-col-check') !== -1){ stop('Not checked — click Check to try again.'); return; }
+      ended = true;
+      var $new = $($.parseHTML($.trim(d.cell)));
+      $col = eqaListCell(postId, $col);
+      title = $col.attr('data-title') || title;
+      $col.replaceWith($new);
+      if(eqaFocusLost()){
+        $new.attr('tabindex', '-1');
+        try { $new.get(0).focus({ preventScroll: true }); } catch(err){}
+      }
+      eqaSpeak(title + ': ' + (d.cell_text || 'checked'));
+      done();
+    }
+    function later(){
+      if(--tries <= 0){ stop('Still working — reload the page in a minute to see the result.'); return; }
+      say('Still checking…');
+      setTimeout(poll, EQA_POLL_MS);
+    }
+    function poll(){
+      eqaPost({ action: 'ogm_eqa_check_status', nonce: OGM_EQA.check_nonce, post_id: postId, cell: 1 }, 60000).done(function(resp){
+        var st = resp && resp.success && resp.data;
+        if(!st){ stop((resp && resp.data && resp.data.message) ? resp.data.message : 'Something went wrong. Please try again.'); return; }
+        if(st.typos && st.typos.pending){ later(); return; }
+        finish(st);
+      }).fail(function(xhr){
+        var msg = eqaXhrMessage(xhr);
+        if(msg){ stop(msg); return; }
+        later(); // a failed status check is simply repeated
+      });
+    }
+    function runPart(checkId){
+      var t0 = Date.now();
+      eqaPost({ action: 'ogm_eqa_check_typos', nonce: OGM_EQA.check_nonce, post_id: postId, check_id: checkId, cell: 1 }, 210000).done(function(resp){
+        var d = resp && resp.data;
+        if(!(resp && resp.success && d)){ stop((d && d.message) ? d.message : 'Something went wrong. Please try again.'); return; }
+        if(d.pending){ later(); return; }
+        finish(d);
+      }).fail(function(xhr, textStatus){
+        // 2.10.1 review: refused as superseded — another editor's Check of
+        // this post a moment later is the newer check and runs the same
+        // typos — so wait for its result, as for a check running elsewhere.
+        if(xhr && xhr.status === 409){ later(); return; }
+        var msg = eqaXhrMessage(xhr);
+        if(msg){ stop(msg); return; }
+        if(xhr && xhr.status === 502){
+          // Nothing is still running: free the part's lock so the next check works.
+          $.post(OGM_EQA.ajax_url, { action: 'ogm_eqa_release_lock', kind: 'typos', nonce: OGM_EQA.check_nonce, post_id: postId, check_id: checkId });
+          stop(eqaKilledMessage('typos', t0));
+          return;
+        }
+        if(textStatus === 'timeout' || (xhr && $.inArray(xhr.status, [0, 503, 504, 524]) !== -1)){ later(); return; }
+        stop('Could not reach the server. Please try again.');
+      });
+    }
+
+    say('Checking…');
+    eqaPost({ action: 'ogm_eqa_check', nonce: OGM_EQA.check_nonce, post_id: postId, only: 'typos', cell: 1 }).done(function(resp){
+      var d = resp && resp.data;
+      if(!(resp && resp.success && d)){ stop((d && d.message) ? d.message : 'Something went wrong. Please try again.'); return; }
+      var how = d.parts && d.parts.typos;
+      if(how === 'run'){ runPart(d.check_id); return; }
+      if(how === 'attach'){ later(); return; } // another check of this post is running: wait for its result
+      finish(d); // reused: the stored result, nothing sent
+    }).fail(function(xhr){
+      stop(eqaXhrMessage(xhr) || 'Could not reach the server. Please try again.');
+    });
+  }
+
+  $(document).on('click', '.ogm-eqa-col-check', function(e){
+    e.preventDefault();
+    var $btn = $(this), $col = $btn.closest('.ogm-eqa-col');
+    if(!$col.length || $btn.attr('aria-disabled') === 'true'){ return; }
+    var postId = $col.attr('data-post-id'), $say = $col.find('.ogm-eqa-col-status').removeClass('is-error');
+    $btn.attr('aria-disabled', 'true');
+    // A row Quick Edit redrew while its post's check waits or runs: that check.
+    if(eqaList.ids[postId]){ $say.text(eqaList.ids[postId] === 'running' ? 'Checking…' : 'Waiting…'); return; }
+    eqaList.ids[postId] = 'waiting';
+    $say.text(eqaList.busy ? 'Waiting…' : 'Checking…');
+    eqaList.queue.push($col);
+    eqaListNext();
   });
 
   /* ---- Copy a note's suggested wording (2.1.0) ----
@@ -493,6 +843,10 @@ jQuery(function($){
         // New effort levels for the new list (the old map still covers a kept model).
         $select.data('effort-map', $.extend({}, $select.data('effort-map') || {}, resp.data.effort || {}));
         eqaSyncEffort($select);
+        // 2.8.0: and the price line for each listed model.
+        var $price = $select.closest('td').find('.ogm-eqa-price');
+        if($price.length){ $price.data('prices', $.extend({}, $price.data('prices') || {}, resp.data.prices || {})); }
+        eqaSyncPrice($select);
         $status.text(resp.data.message || 'Refreshed.');
       } else {
         var m = (resp && resp.data && resp.data.message) ? resp.data.message : 'Refresh failed.';
@@ -536,7 +890,18 @@ jQuery(function($){
     $eff.prop('disabled', !levels.length);
     $eff.closest('td').find('.ogm-eqa-effort-none').prop('hidden', levels.length > 0);
   }
-  $(document).on('change', '.ogm-eqa-model-select', function(){ eqaSyncEffort($(this)); });
+  /* ---- Settings: the price line and fields under the model (2.8.0) ---- */
+  function eqaSyncPrice($model){
+    var $p = $model.closest('td').find('.ogm-eqa-price');
+    if(!$p.length){ return; }
+    var v = ($p.data('prices') || {})[$model.val()];
+    if(!v){ return; } // not in the map: leave the server's rendering alone
+    $p.find('.ogm-eqa-price-line').text(v.line || '').toggleClass('is-warning', !!v.warn);
+    var $f = $p.find('input');
+    $f.eq(0).val(v['in'] || '').attr('placeholder', v.pin || '');
+    $f.eq(1).val(v.out || '').attr('placeholder', v.pout || '');
+  }
+  $(document).on('change', '.ogm-eqa-model-select', function(){ eqaSyncEffort($(this)); eqaSyncPrice($(this)); });
 
   /* ---- Settings: show only the selected provider's key + model rows ---- */
   function eqaSyncProvider(){

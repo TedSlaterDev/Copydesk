@@ -28,7 +28,10 @@ function status($id = 42) { return cd_ajax('ajax_check_status', ['nonce' => 'n',
 function checks($id = 42) { $c = get_post_meta($id, '_ogm_eqa_checks', true); return is_array($c) ? $c : []; }
 function sent() { return count($GLOBALS['cd_http_log']); }
 function nums($text) { return cd_call('story_numbers', '', [$text]); }
-function wording($w, $story = STORY) { return cd_call('clean_wording', $w, nums(strip_tags($story))); }
+/** A drafted paragraph through clean_wording() (2.9.0: a paragraph to add's rules, the only ones left): [kept text or '', why]. */
+function wording($w) { $why = 'unset'; $args = [$w, &$why]; $out = (new ReflectionMethod('OGM_Editorial_QA', 'clean_wording'))->invokeArgs(null, $args); return [$out, $why]; }
+/** Numbers a kept draft has that the story doesn't (flagged for the writer). */
+function flagged($w) { return cd_call('unlisted_numbers', $w, nums(strip_tags(STORY))); }
 
 /* ================================================ run once per check === */
 setup(['notes_enabled' => 0]);
@@ -72,31 +75,33 @@ check(part('notes', $a['check_id'])['status'] === 409, 'mixed: A\'s notes part i
 check(part('typos', $a['check_id'])['status'] === 409 && strpos(part('typos', $a['check_id'])['payload']['data']['message'], 'already run') !== false, 'mixed: A\'s typo part still can\'t run twice');
 
 /* ========================================== wording: numbers as tokens === */
-check(wording('The plan costs $5.4 million, according to city records.') === '', 'numbers: $5.4 million is dropped when the story says $4.5 million');
-check(wording('The plan costs $4.5 million, according to city records.') !== '', 'numbers: $4.5 million is kept');
-check(wording('Turnout had been 2.4% a year earlier, the clerk said.') === '', 'numbers: 2.4% is dropped (the story has a 2 and a 4, not 2.4)');
-check(wording('The ordinance passed 5-2 after a long debate on Tuesday.') !== '', 'numbers: 5-2 is kept');
-check(wording('The fee applies to [TK: number] meters across downtown.') !== '', 'numbers: none outside the blank — kept');
+// (2.9.0: drafts are flagged, never dropped, for a number the story doesn't
+// have — the 2.1 rule that dropped them went with the jobs that used it.)
+check(flagged('The plan costs $5.4 million, according to city records released this week.') === ['5.4'], 'numbers: $5.4 million is flagged when the story says $4.5 million');
+check(flagged('The plan costs $4.5 million, according to city records released this week.') === [], 'numbers: $4.5 million isn\'t');
+check(flagged('Turnout had been 2.4% a year earlier, the city clerk said on Tuesday.') === ['2.4'], 'numbers: 2.4% is flagged (the story has a 2 and a 4, not 2.4)');
+check(flagged('The ordinance passed 5-2 after a long debate at the meeting on Tuesday.') === [], 'numbers: 5-2 isn\'t');
 
 /* ======================================== wording: entities, invisibles === */
 $cases = [
-    'Doe said &ldquo;we will double the fee&rdquo; at the meeting.' => 'named curly quotes',
-    'Doe said &quot;we will double the fee&quot; at the meeting.'   => '&quot;',
-    'Doe said &#8220;we will double the fee&#8221; at the meeting.' => 'numeric curly quotes',
-    'Doe said &amp;ldquo;we will double the fee&amp;rdquo; at the meeting.' => 'double-encoded quotes',
-    'Doe didn&rsquo;t respond to questions about the fee.'          => '&rsquo; contact claim',
-    'Doe did&nbsp;not respond to questions about the fee.'          => '&nbsp; contact claim',
-    "Doe did\u{00A0}not respond to questions about the fee."        => 'raw NBSP contact claim',
-    "Doe didn\u{200B}’t respond to questions about the fee."        => 'zero-width space in a contact claim',
-    'The fee rises to &#57;&#57; cents an hour downtown.'           => 'a number written as entities',
+    'Doe said &ldquo;we will double the fee&rdquo; at the meeting.' => ['named curly quotes', 'quote'],
+    'Doe said &quot;we will double the fee&quot; at the meeting.'   => ['&quot;', 'quote'],
+    'Doe said &#8220;we will double the fee&#8221; at the meeting.' => ['numeric curly quotes', 'quote'],
+    'Doe said &amp;ldquo;we will double the fee&amp;rdquo; at the meeting.' => ['double-encoded quotes', 'quote'],
+    'Doe didn&rsquo;t respond to questions about the fee on Tuesday.'          => ['&rsquo; contact claim', 'contact'],
+    'Doe did&nbsp;not respond to questions about the fee on Tuesday.'          => ['&nbsp; contact claim', 'contact'],
+    "Doe did\u{00A0}not respond to questions about the fee on Tuesday."        => ['raw NBSP contact claim', 'contact'],
+    "Doe didn\u{200B}’t respond to questions about the fee on Tuesday."        => ['zero-width space in a contact claim', 'contact'],
 ];
-foreach ($cases as $w => $what) {
-    check(wording($w) === '', "entities: dropped ($what)", wording($w));
+foreach ($cases as $w => [$what, $code]) {
+    check(wording($w) === ['', $code], "entities: dropped ($what)", json_encode(wording($w)));
 }
-$kept = wording('The AT&amp;T store on Main Street will lose [TK: number] spaces.');
-check($kept === 'The AT&T store on Main Street will lose [TK: number] spaces.', 'entities: an entity that\'s fine is decoded, and the wording kept', $kept);
-check(wording('Doe said ＂we will double the fee＂ at the meeting.') === '' && wording('Doe said „we will double the fee‟ at the meeting.') === '', 'quotes: fullwidth and low-9 double quotes are dropped');
-check(wording("Doe's office said the fee will help the city's repairs.") !== '', 'quotes: apostrophes are fine');
+[$kept] = wording('The AT&amp;T store on Main Street will lose about a dozen parking spaces.');
+check($kept === 'The AT&T store on Main Street will lose about a dozen parking spaces.', 'entities: an entity that\'s fine is decoded, and the wording kept', $kept);
+[$kept] = wording('The fee rises to &#57;&#57; cents an hour at every downtown meter.');
+check($kept !== '' && flagged($kept) === ['99'], 'entities: a number written as entities is decoded, then flagged (2.9.0: never dropped)', $kept);
+check(wording('Doe said ＂we will double the fee＂ at the meeting on Tuesday.') === ['', 'quote'] && wording('Doe said „we will double the fee‟ at the meeting on Tuesday.') === ['', 'quote'], 'quotes: fullwidth and low-9 double quotes are dropped');
+check(wording("Doe's office said the fee will help the city's repairs.")[0] !== '', 'quotes: apostrophes are fine');
 
 // What's shown (and copied) is exactly what was checked: a stored entity stays literal.
 setup();
@@ -129,29 +134,29 @@ $parts = explode('Additional notes</h3>', cd_call('render_notes_html', 42));
 check(count($parts) === 2 && substr_count($parts[1], 'class="ogm-eqa-note ') === 1, 'sections: four notes — one under Additional notes');
 ob_start(); cd_call('render_meta_box', get_post(42)); $box = ob_get_clean();
 check(strpos($box, '<h3 class="ogm-eqa-section-title">Typos &amp; grammar <span class="ogm-eqa-section-badge">') !== false && strpos($box, '<h3 class="ogm-eqa-section-title">Editor’s Notes <span class="ogm-eqa-section-badge"></span></h3>') !== false, 'sections: the box titles — Typos & grammar, Editor’s Notes (2.2.0)');
-check(cd_call('build_notes', array_map(function ($i) { return ['type' => 'context', 'paragraph' => 0, 'note' => "Add background point $i to the story.", 'why' => 'Context.', 'wording' => '']; }, range(1, 10)), ['A paragraph.'], false, '') !== null && count(cd_call('build_notes', array_map(function ($i) { return ['type' => 'context', 'paragraph' => 0, 'note' => "Add background point $i to the story.", 'why' => 'Context.', 'wording' => '']; }, range(1, 10)), ['A paragraph.'], false, '')) === 8, 'sections: still at most 8 notes in all (3 + 5)');
+check(count(cd_call('build_notes', array_map(function ($i) { return ['type' => 'context', 'paragraph' => 0, 'note' => "Add background point $i to the story.", 'why' => 'Context.', 'wording' => '']; }, range(1, 10)), ['A paragraph.'])) === 5, 'sections: a new record keeps at most 5 notes (2.9.0: 2.1\'s 8 went with its jobs; a stored record of 8 still shows 3 + 5, above)');
 
 /* ================================================ wording: contact claims === */
 $drop = [
     'Doe has yet to respond to questions about the fee.',
     'Doe was not immediately available to comment on the fee.',
-    'The authority wasn’t immediately available for comment on Tuesday.',
+    'The authority wasn’t immediately available for comment on the fee Tuesday.',
     'Doe has not commented publicly on the lawsuit so far.',
-    'A spokesperson for Doe declined to discuss the fee.',
+    'A spokesperson for Doe declined to discuss the new fee.',
     'A spokesperson for Doe declined to elaborate on the plan.',
-    'Messages left with the mayor’s office were not returned.',
-    'Calls to the parking authority went unanswered on Tuesday.',
-    'Emails to the authority weren’t answered by Tuesday evening.',
+    'Messages left with the mayor’s office on Monday were not returned.',
+    'Calls to the city parking authority went unanswered on Tuesday.',
+    'Emails to the parking authority weren’t answered by Tuesday evening.',
 ];
-foreach ($drop as $w) check(wording($w) === '', "contact: dropped — $w");
+foreach ($drop as $w) check(wording($w) === ['', 'contact'], "contact: dropped — $w", json_encode(wording($w)));
 $keep = [
-    'The governor declined to sign the bill on Tuesday.',
-    'Police contacted the family of the driver on Monday.',
-    'Several questions about the budget remain unanswered for now.',
-    'The ballots were not returned by the deadline in [TK: county].',
-    'The council is not available to meet again until [TK: date].',
+    'The governor declined to sign the parking bill on Tuesday.',
+    'Police contacted the family of the driver early on Monday.',
+    'Several questions about the city budget remain unanswered for now.',
+    'The ballots were not returned by the county deadline last week.',
+    'The council is not available to meet again until next month.',
 ];
-foreach ($keep as $w) check(wording($w) !== '', "contact: kept — $w");
+foreach ($keep as $w) check(wording($w)[0] !== '', "contact: kept — $w", json_encode(wording($w)));
 
 /* ======================================== a run the host cut off === */
 setup(['provider' => 'anthropic']);
@@ -217,7 +222,7 @@ check(get_option('ogm_eqa_notes_off_default') === false && get_option('ogm_eqa_v
 cd_reset();
 update_option('ogm_eqa_settings', ['provider' => 'openai']);
 cd_call('maybe_upgrade_version');
-check(get_option('ogm_eqa_notes_off_default') === '1', 'a real 1.x site (saved settings, no notes choice) still gets notes off');
+check(get_option('ogm_eqa_notes_off_default') === false && get_option('ogm_eqa_settings') === ['provider' => 'openai'], 'a 1.x site updated straight to 2.9.0 (saved settings, no notes choice): 2.0.0\'s notes-off step is gone, so notes are on');
 
 /* ============================ an old CRLF copy of the 1.x built-in prompt === */
 $old = rtrim(file_get_contents(dirname(__DIR__) . '/fixtures/typo-prompt-1.x.txt'), "\n");

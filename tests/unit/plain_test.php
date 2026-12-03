@@ -5,7 +5,7 @@
  * - How many paragraphs to add each check asks for (the notes_adds setting,
  *   1–3, default 2): the fixed count line, the cap, the request.
  * - Only the paragraphs to add are drafted: a 2.5 job's notes carry no
- *   wording; a job 2.4 started still finishes with its notes' wording.
+ *   wording (2.9.0: so does any job, the 2.4 branch is gone).
  * - The smaller notes fold under "More suggestions (n)".
  * - Characters outside the Basic Multilingual Plane (emoji, flags) are
  *   stored as entities and restored on read: an older site's utf8mb3 table
@@ -91,7 +91,7 @@ $p = cd_add_post(['ID' => 12, 'post_title' => 'Council approves parking fee', 'p
 $req = cd_call('notes_request', $p, cd_call('settings'));
 check($req['adds'] === 3, 'request: asks for the set number of paragraphs');
 $ctx = cd_call('notes_context', $req);
-check($ctx['style'] === 'plain' && $ctx['adds'] === 3 && $ctx['layout'] === 'grow', 'context (2.5.0): plain style and the count travel with the job');
+check($ctx['adds'] === 3 && !isset($ctx['style']) && !isset($ctx['layout']), 'context (2.5.0): the count travels with the job (2.9.0: no style / layout — every job is plain)');
 $adds4 = [];
 foreach ([1, 2, 3, 0] as $i => $para) {
     $adds4[] = ['paragraph' => $para, 'add' => "Sums up part $i of the story.", 'check' => '',
@@ -115,13 +115,15 @@ cd_http_reply(200, done_with(['add' => $adds4, 'notes' => $notes2]));
 $rec = cd_call('generate_editor_notes', $p, cd_call('settings'));
 check(count($rec['add']) === 1 && strpos(post_body(0)['instructions'] ?? '', 'Return exactly 1 item in add.') !== false, 'notes_adds 1: one paragraph asked for, one kept');
 
-// A job 2.4 started (no style, no count) finishes as 2.4 did: notes keep their wording, two paragraphs.
+// 2.9.0: a job 2.4 started (no style, no count) can't still be running —
+// a job lives 15 minutes at most — so it finishes like any other: no note
+// wording, the record says plain; the count missing → the default, 2.
 pl_reset();
 cd_add_post(['ID' => 12, 'post_title' => 'Council approves parking fee', 'post_content' => '<p>' . implode('</p><p>', PARAS3) . '</p>', 'post_type' => 'post', 'post_status' => 'draft']);
 $old = ['provider' => 'openai', 'model' => 'gpt-6-luna', 'effort' => '', 'hash' => 'h', 'title' => 'Council approves parking fee', 'paragraphs' => PARAS3,
     'wording' => true, 'layout' => 'grow', 'truncated_message' => '', 'check_id' => ''];
 $r24 = cd_call('finish_notes', 12, $old, ['payload' => ['add' => $adds4, 'notes' => $notes2], 'input_tokens' => 0, 'output_tokens' => 0]);
-check(count($r24['add']) === 2 && $r24['notes'][0]['wording'] === 'Council member Sam Lee runs the meter program.' && !isset($r24['style']), 'a job 2.4 started: two paragraphs, its notes keep their wording');
+check(count($r24['add']) === 2 && $r24['notes'][0]['wording'] === '' && ($r24['style'] ?? '') === 'plain' && ($r24['layout'] ?? '') === 'grow', 'a job with no style or count (2.9.0): finished as today\'s — two paragraphs, no note wording');
 
 /* --------------------------------------------------------------- render */
 pl_reset();

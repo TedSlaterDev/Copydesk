@@ -31,7 +31,9 @@ function typos() { return cd_call('part_state', 42, 'typos'); }
 /* ------------------------------------------------------- the button row */
 setup();
 $box = box();
-check(preg_match('#<p class="ogm-eqa-actions"><button[^>]*>Check this post</button><span class="spinner"></span><span class="description ogm-eqa-hint">Checks the last <strong>saved</strong> version\.</span></p>#', $box) === 1, 'hint: beside the button, in the same row', $box);
+check(preg_match('#<p class="ogm-eqa-actions"><button[^>]*>Check this post</button><span class="description ogm-eqa-hint">Checks the last <strong>saved</strong> version\.</span></p>#', $box) === 1, 'hint: beside the button, in the same row', $box);
+// 2.7.1: a progress bar under the row, in place of the spinner.
+check(strpos($box, 'spinner') === false && preg_match('#</p><div class="ogm-eqa-progress" hidden><div class="ogm-eqa-progress-track" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="ogm-eqa-progress-fill"></div></div><p class="ogm-eqa-progress-note"></p></div><p class="ogm-eqa-status"#', $box) === 1, 'progress (2.7.1): a hidden, labelled bar right under the button row; no spinner', $box);
 check(substr_count($box, 'ogm-eqa-hint') === 1 && strpos($box, 'version of the post') === false, 'hint: once, the shorter wording');
 
 /* ------------------------------------------------------- the status pill */
@@ -57,23 +59,23 @@ check(cd_call('part_state', 42, 'notes')['badge'] === '', 'pill: the notes secti
 $html = typos()['html'];
 check(strpos($html, '<ol') === false && strpos($html, '<ul class="ogm-eqa-list ogm-eqa-fixes">') !== false && substr_count($html, '<li class="ogm-eqa-fix') === 3, 'fixes: a plain list of 3, no numbers', $html);
 check(strpos($html, '1.') === false && strpos($html, 'BODY') === false && strpos($html, 'TITLE') === false, 'fixes: no "1.", BODY or TITLE shown');
-check(strpos($html, '<li class="ogm-eqa-fix"><span class="screen-reader-text">Change </span><span class="ogm-eqa-fix-bad">goverment</span><span class="screen-reader-text"> to </span><span class="ogm-eqa-fix-arrow" aria-hidden="true">→</span><span class="ogm-eqa-fix-good">government</span></li>') !== false,
+check(strpos($html, '<li class="ogm-eqa-fix" data-where="body"><span class="screen-reader-text">Change </span><span class="ogm-eqa-fix-bad">goverment</span><span class="screen-reader-text"> to </span><span class="ogm-eqa-fix-arrow" aria-hidden="true">→</span><span class="ogm-eqa-fix-good">government</span></li>') !== false,
     'fixes: wrong → right; screen readers hear "Change goverment to government"', $html);
-check(strpos($html, '<li class="ogm-eqa-fix"><span class="ogm-eqa-fix-where">Headline<span class="screen-reader-text">:</span></span> <span class="screen-reader-text">Change </span><span class="ogm-eqa-fix-bad">Concil</span>') !== false, 'fixes: a title fix tagged Headline');
-check(strpos($html, '<li class="ogm-eqa-fix ogm-eqa-fix-conflict"><span class="ogm-eqa-fix-both">Ventura, 54</span> or <span class="ogm-eqa-fix-both">Ventura, 52</span> <span class="ogm-eqa-fix-hint">— the story says both; check which is right</span></li>') !== false, 'fixes: a mismatch as "X or Y — the story says both"');
+check(strpos($html, '<li class="ogm-eqa-fix" data-where="title"><span class="ogm-eqa-fix-where">Headline<span class="screen-reader-text">:</span></span> <span class="screen-reader-text">Change </span><span class="ogm-eqa-fix-bad">Concil</span>') !== false, 'fixes: a title fix tagged Headline');
+check(strpos($html, '<li class="ogm-eqa-fix ogm-eqa-fix-conflict" data-where="body"><span class="ogm-eqa-fix-both">Ventura, 54</span> or <span class="ogm-eqa-fix-both">Ventura, 52</span> <span class="ogm-eqa-fix-hint">— the story says both; check which is right</span></li>') !== false, 'fixes: a mismatch as "X or Y — the story says both"');
 check(preg_match('#</ul><p class="ogm-eqa-disclaimer">AI can be wrong — skip any that aren’t really mistakes\.</p><p class="description ogm-eqa-foot">#', $html) === 1, 'fixes: the reminder is one plain line after the list, then the footer', $html);
 check(strpos($html, 'may not actually be mistakes') === false && strpos($html, 'Heads up') === false, 'fixes: the old boxed "Heads up" line is gone');
 
 $f = function ($line) { return cd_call('fix_html', $line); };
 check($f("BODY: change 'on it's website' to 'on its website'")[1] === '<span class="screen-reader-text">Change </span><span class="ogm-eqa-fix-bad">on it&#039;s website</span><span class="screen-reader-text"> to </span><span class="ogm-eqa-fix-arrow" aria-hidden="true">→</span><span class="ogm-eqa-fix-good">on its website</span>', 'fix: an apostrophe inside the words still parses', $f("BODY: change 'on it's website' to 'on its website'"));
 check(strpos($f("BODY: change '<b>teh</b>' to 'the'")[1], '<b>') === false && strpos($f("BODY: change '<b>teh</b>' to 'the'")[1], '&lt;b&gt;teh&lt;/b&gt;') !== false, 'fix: the words are escaped');
-check($f('Consider rephrasing the second paragraph.') === ['', 'Consider rephrasing the second paragraph.'], 'fix: a line in another format shows as written');
+check($f('Consider rephrasing the second paragraph.') === ['', 'Consider rephrasing the second paragraph.', ''], 'fix: a line in another format shows as written');
 check($f('<img src=x onerror=alert(1)>')[1] === '&lt;img src=x onerror=alert(1)&gt;', 'fix: and is escaped too');
 check($f("BODY: change 'a' to 'b' and more")[0] === '' && strpos($f("BODY: change 'a' to 'b' and more")[1], 'ogm-eqa-fix-bad') === false, 'fix: a near miss isn\'t forced into the wrong → right form');
 
 // 2.6.1 (review): a line that splits two ways shows as written, never as
 // the wrong words struck out and the wrong words in bold.
-$asWritten = function ($line) use ($f) { return $f($line) === ['', esc_html($line)]; };
+$asWritten = function ($line) use ($f) { return $f($line) === ['', esc_html($line), '']; };
 check($asWritten("BODY: change 'goin to 'em' to 'goin' to 'em'"), "fix: \"' to '\" inside the right words → shown as written", $f("BODY: change 'goin to 'em' to 'goin' to 'em'"));
 check($asWritten("TITLE: change ''no' to 'Medicare for Al' plan' to ''no' to 'Medicare for All' plan'"), "fix: a headline with quoted phrases on both sides → shown as written");
 check($asWritten("BODY: change 'from 'yes' to 'no' votes' to 'from yes to no votes'"), "fix: \"' to '\" inside the wrong words → shown as written too (either split could be meant)");
