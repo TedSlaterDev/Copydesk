@@ -43,7 +43,7 @@ function draft($wording, $para = 1) {
 const ONE = 'Downtown parking has been free since the council removed the old meters along Main Street. The plan approved Tuesday brings paid parking back to the whole business district for the first time in years.';
 const TWO = "The council first debated paid parking in 1998, when 40 meters lined Main Street. That plan failed by a single vote.\n\nThe issue sat untouched for years until the city's budget shortfall revived it this spring, and the $4.5 million plan followed.";
 
-check(OGM_EQA_VERSION === '2.11.0', 'version 2.11.0');
+check(OGM_EQA_VERSION === '2.12.5', 'version 2.12.5');
 
 /* ------------------------------------------------------- prompt + schema */
 cd_reset(); settings_on();
@@ -181,7 +181,7 @@ $payload = ['add' => [
 cd_http_reply(200, openai_ok($payload));
 cd_call('generate_editor_notes', get_post(42), OGM_Editorial_QA::settings());
 $sent = body_of();
-check(array_keys($sent['text']['format']['schema']['properties']) === ['add', 'notes'] && strpos($sent['instructions'], 'Return two lists.') !== false && strpos($sent['instructions'], 'Drafts. Each item in add also has:') !== false, 'request: the 2.2 prompt, drafts block and schema');
+check(array_keys($sent['text']['format']['schema']['properties']) === ['add', 'notes', 'connection'] && strpos($sent['instructions'], 'Return two lists.') !== false && strpos($sent['instructions'], 'Drafts. Each item in add also has:') !== false, 'request: the 2.2 prompt, drafts block and schema');
 $rec = get_post_meta(42, '_ogm_eqa_notes', true);
 check($rec['layout'] === 'grow' && count($rec['add']) === 2 && array_column($rec['notes'], 'type') === ['question'] && $rec['wording'] === 1 && $rec['order'] === 'rank', 'record: layout grow, 2 paragraphs to add, the Verify note dropped', json_encode(array_keys($rec)));
 check($rec['add'][0]['flags'] === ['1998', '40'] && $rec['add'][1]['wording'] !== '' && $rec['add'][1]['flags'] === [], 'record: each draft checked and flagged');

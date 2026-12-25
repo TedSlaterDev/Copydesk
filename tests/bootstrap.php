@@ -91,6 +91,7 @@ function esc_textarea($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF
 function esc_url($s) { return (string)$s; }
 function number_format_i18n($n, $d = 0) { return number_format((float)$n, (int)$d); } // 2.8.0: the "first N words" lines
 function admin_url($p = '') { return 'https://example.test/wp-admin/' . $p; }
+function plugin_dir_url($f) { return 'https://example.test/wp-content/plugins/copydesk/'; }
 function current_time($t) { return gmdate('Y-m-d H:i:s'); }
 function wp_date($fmt, $ts = null) { return gmdate($fmt, $ts ?? time()); }
 function get_date_from_gmt($d, $fmt = 'Y-m-d H:i:s') { return gmdate($fmt, strtotime($d . ' UTC')); }

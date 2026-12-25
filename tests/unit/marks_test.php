@@ -21,7 +21,6 @@ require dirname(__DIR__) . '/bootstrap.php';
 // Asset and screen stubs this suite needs (the bootstrap has none).
 $GLOBALS['cd_assets'] = [];
 $GLOBALS['cd_screen'] = null;
-function plugin_dir_url($f) { return 'https://example.test/wp-content/plugins/copydesk/'; }
 function wp_enqueue_script($h, $src = '', $deps = [], $ver = false, $foot = false) { $GLOBALS['cd_assets'][] = ['script', $h, $deps]; }
 function wp_enqueue_style($h, $src = '', $deps = [], $ver = false) { $GLOBALS['cd_assets'][] = ['style', $h, $deps]; }
 function wp_localize_script($h, $name, $data) { $GLOBALS['cd_assets'][] = ['data', $h, $name]; }

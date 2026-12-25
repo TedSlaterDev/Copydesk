@@ -51,6 +51,7 @@ function ogm_eqa_uninstall_site() {
         '_ogm_eqa_cut',           // the words checked of a post that was cut (2.8.0)
         '_ogm_eqa_typos_failed',  // recent checks whose part failed, per part (2.8.0)
         '_ogm_eqa_notes_failed',
+        '_ogm_eqa_connection',    // a post's own Reader connection level (2.12.0)
     ];
     foreach ($ogm_eqa_meta_keys as $ogm_eqa_key) {
         delete_post_meta_by_key($ogm_eqa_key);

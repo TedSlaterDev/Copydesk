@@ -37,6 +37,13 @@
  * The log records which lists' schemas ask for wording and the count line
  * ("Return exactly N items in add"); the reply always has three paragraphs,
  * so a count of 3 shows all three.
+ *
+ * Reader connection (2.12.0): when the schema has `connection`, the reply has
+ * a reading — option cd_e2e_connection replaces it — with one good sample
+ * line and one with a number the story doesn't have (Copydesk drops that
+ * line). The log records the level the prompt names. Option
+ * cd_e2e_level_delay: seconds a save of the box's level menu takes;
+ * cd_e2e_level_fail: the save fails.
  */
 add_filter('pre_http_request', function ($pre, $args, $url) {
     // "Refresh models": a realistic list for each provider (Anthropic's with
@@ -116,6 +123,8 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
         'speaker_rule'   => strpos($system, 'name the last paragraph of that quote.') !== false,  // 2.5.2
         'wording_block'  => strpos($system, 'Drafts. Each item in add also has:') !== false || strpos($system, 'Suggested wording. Each note also has:') !== false,
         'grow_schema'    => $grow,
+        'connection_schema' => $is_notes && isset($schema['properties']['connection']),              // 2.12.0
+        'connection_level'  => preg_match('/This post should read at level (\d), ([^.]+)\./', $system, $lm) ? $lm[1] . ' ' . $lm[2] : null,
         'conflict_rule'  => strpos($system, 'The text contradicting itself (type "conflict")') !== false,
         'tk_rule'        => strpos($system, 'Text in the form [TK: …] is a placeholder') !== false,
     ]);
@@ -173,6 +182,13 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
         foreach ($payload['add'] as $i => &$a) { if ($add_wording) $a['wording'] = $drafts[$i] ?? ''; }
         unset($a);
     }
+    if ($is_notes && isset($schema['properties']['connection'])) {
+        $payload['connection'] = get_option('cd_e2e_connection') ?: ['fit' => 'cooler', 'summary' => 'The vote is clear, but no one who parks downtown appears in the post.', 'ideas' => [
+            ['paragraph' => 4, 'heading' => 'Bring a shop owner up from the end', 'why' => 'Readers meet the people the fee affects only in the fourth paragraph.', 'line' => ''],
+            ['paragraph' => 2, 'heading' => 'Say what the fee means for a regular day', 'why' => 'The vote turns into something a reader can picture.', 'line' => 'For the shops downtown, the fee lands on every customer who drives in.'],
+            ['paragraph' => 5, 'heading' => 'End on the people, not the date', 'why' => 'The last line is what stays with a reader.', 'line' => 'About 4,000 drivers will feel it first.'],
+        ]];
+    }
     $usage = ['input_tokens' => 1800, 'output_tokens' => $is_notes ? 420 : 30];
 
     if ($openai) {
@@ -194,6 +210,12 @@ add_filter('ogm_eqa_queue_max_wait', function ($secs) {
     $w = get_option('cd_e2e_queue_wait', '');
     return $w === '' ? $secs : (int) $w;
 });
+
+// 2.12.0: a slow or failing save of the box's Reader connection menu.
+add_action('wp_ajax_ogm_eqa_connection', function () {
+    usleep((int) (1000000 * (float) get_option('cd_e2e_level_delay', 0)));
+    if (get_option('cd_e2e_level_fail')) wp_send_json_error(['message' => 'Copydesk couldn’t save this. Please try again.'], 500);
+}, 1);
 
 // 2.7.0: option cd_e2e_classic opens posts in the classic editor (marks.mjs
 // tests the Visual and Text tabs as well as the block editor).

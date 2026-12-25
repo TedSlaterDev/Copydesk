@@ -1,8 +1,10 @@
 /* ==========================================================================
    Copydesk — admin styles (Orchard Grove Media layout, Copydesk colours)
-   2.7.2: the brand kit's evergreen #244B43 (deeper: #1B3A34, #142C27),
-   cream #F3E4C6 (border #E6D3AC) and, for icons, copper #C46F33 — the
-   kit's #D98143 darkened to 3.7:1 on white (#D98143 itself is 2.9:1).
+   2.12.5: the Day palette of the brand kit. Ink #153933 (buttons, focus, the
+   active tab; 12.6:1 on white), Accent #206254 (small text, icons, bars;
+   7.2:1), Night #112D29 (hovers), Paper #F9F6ED (the version pill). The
+   kit's copper #BA681D colours one bar, never text (4.1:1). The green, red
+   and amber that say what a result is aren't the brand's.
    ========================================================================== */
 
 /* ---------- Badges (the Copydesk box, Settings) ---------- */
@@ -18,6 +20,8 @@
 }
 .ogm-eqa-badge-good { background: #e7f7ed; color: #146c2e; border: 1px solid #b7e3c6; }
 .ogm-eqa-badge-bad  { background: #fde8e8; color: #b32d2e; border: 1px solid #f5b5b5; }
+/* 2.12.0: a post cooler or hotter than its level — a reading, not an error (6.2:1). */
+.ogm-eqa-badge-tone { background: #F3E4C6; color: #6b4e00; border: 1px solid #E6D3AC; }
 
 /* ---------- Branded screen header (Settings + Costs) ---------- */
 .ogm-eqa-screen { max-width: 1120px; }
@@ -35,29 +39,19 @@
 	align-items: center;
 	gap: .85rem;
 }
-.ogm-eqa-mark {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 46px;
-	height: 46px;
-}
-.ogm-eqa-mark svg {
-	display: block;
-	width: 100%;
-	height: 100%;
-}
 .ogm-eqa-brand-text h1 {
 	margin: 0;
 	padding: 0;
 	font-size: 1.5rem;
-	line-height: 1.2;
+	line-height: 1;
 }
-.ogm-eqa-brand-text h1.ogm-eqa-wordmark { line-height: 0; }
-.ogm-eqa-wordmark svg {
+/* The kit's logo, owl and name in one drawing; 215 px is where the kit starts. */
+.ogm-eqa-brand-text h1 img {
 	display: block;
-	width: auto;
-	height: 28px;
+	width: 215px;
+	max-width: 100%;
+	height: auto;
+	margin: 0 0 .4rem;
 }
 .ogm-eqa-tagline {
 	margin: .15rem 0 0;
@@ -67,9 +61,9 @@
 .ogm-eqa-version {
 	font-weight: 600;
 	font-size: .8rem;
-	color: #244B43;
-	background: #F3E4C6;
-	border: 1px solid #E6D3AC;
+	color: #206254;
+	background: #F9F6ED;
+	border: 1px solid #DDD9CC;
 	border-radius: 999px;
 	padding: .2rem .7rem;
 }
@@ -100,16 +94,16 @@
 }
 .ogm-eqa-tab:hover { color: #1d2327; background: #f6f7f7; }
 .ogm-eqa-tab.is-active {
-	color: #244B43;
+	color: #153933;
 	background: #fff;
-	border-bottom-color: #244B43;
+	border-bottom-color: #153933;
 }
 /* A solid ring, 3:1 or better on white and on the admin grey (2.1.1). The
    transparent outline keeps a ring in Windows High Contrast mode. */
 .ogm-eqa-tab:focus { outline: none; box-shadow: none; }
 .ogm-eqa-tab:focus-visible {
 	outline: 2px solid transparent;
-	box-shadow: 0 0 0 2px #244B43;
+	box-shadow: 0 0 0 2px #153933;
 }
 
 /* ---------- Layout + cards ---------- */
@@ -146,7 +140,7 @@
 	color: #1d2327;
 }
 .ogm-eqa-card-title .dashicons {
-	color: #C46F33;
+	color: #206254;
 	font-size: 20px;
 	width: 20px;
 	height: 20px;
@@ -172,26 +166,26 @@
 }
 .ogm-eqa-card .form-table input:focus,
 .ogm-eqa-card .form-table select:focus {
-	border-color: #244B43;
-	box-shadow: 0 0 0 1px #244B43;
+	border-color: #153933;
+	box-shadow: 0 0 0 1px #153933;
 }
 
-/* Brand primary button (evergreen), scoped to our screens */
+/* Brand primary button, scoped to our screens */
 .ogm-eqa-screen .button-primary {
-	background: #244B43;
-	border-color: #1B3A34;
+	background: #153933;
+	border-color: #153933;
 	box-shadow: none;
 	text-shadow: none;
 }
 .ogm-eqa-screen .button-primary:hover,
 .ogm-eqa-screen .button-primary:focus {
-	background: #1B3A34;
-	border-color: #142C27;
+	background: #112D29;
+	border-color: #112D29;
 }
-/* Focus differs from hover: a solid dark ring (2.1.1). */
+/* Focus differs from hover: a solid ring (2.1.1). */
 .ogm-eqa-screen .button-primary:focus {
 	outline: 2px solid transparent;
-	box-shadow: 0 0 0 1px #fff, 0 0 0 3px #142C27;
+	box-shadow: 0 0 0 1px #fff, 0 0 0 3px #206254;
 }
 
 /* Provider "Refresh models" button sits next to the dropdown */
@@ -231,7 +225,7 @@
 	border-radius: 50%;
 	background: #c3c4c7;
 }
-.ogm-eqa-dot.is-on { background: #244B43; }
+.ogm-eqa-dot.is-on { background: #206254; }
 
 .ogm-eqa-links {
 	margin: 0;
@@ -248,7 +242,7 @@
 	text-decoration: none;
 }
 .ogm-eqa-links a:hover { background: #f6f7f7; }
-.ogm-eqa-links .dashicons { color: #C46F33; }
+.ogm-eqa-links .dashicons { color: #206254; }
 
 .ogm-eqa-aside-foot {
 	margin: 1rem 0 0;
@@ -418,7 +412,7 @@ body.admin-color-midnight .ogm-eqa-box .ogm-eqa-progress-fill { background: var(
  * #f6f7f7, 5.2:1 — core's #a7aaad is 2.2:1). The cell that takes focus when its result
  * replaces the button: outlined after a key press, not after a click. */
 .column-ogm_eqa_typos .ogm-eqa-col:focus { outline: none; }
-.column-ogm_eqa_typos .ogm-eqa-col:focus-visible { outline: 2px solid #244B43; outline-offset: 2px; }
+.column-ogm_eqa_typos .ogm-eqa-col:focus-visible { outline: 2px solid #153933; outline-offset: 2px; }
 .column-ogm_eqa_typos .ogm-eqa-col-check[aria-disabled="true"] { color: #646970; border-color: #dcdcde; background: #f6f7f7; box-shadow: none; cursor: default; }
 .column-ogm_eqa_typos .ogm-eqa-col-status { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: #646970; overflow-wrap: anywhere; }
 .column-ogm_eqa_typos .ogm-eqa-col-status:empty { display: none; }
@@ -458,8 +452,19 @@ li.ogm-eqa-note-question    { border-left-color: #8a2be2; } .ogm-eqa-note-questi
 li.ogm-eqa-note-perspective { border-left-color: #00a32a; } .ogm-eqa-note-perspective .ogm-eqa-note-type { color: #00701d; }
 li.ogm-eqa-note-verify      { border-left-color: #dba617; } .ogm-eqa-note-verify .ogm-eqa-note-type      { color: #7a5800; }
 li.ogm-eqa-note-source      { border-left-color: #c3a6d9; } .ogm-eqa-note-source .ogm-eqa-note-type      { color: #5b3d78; }
-/* 2.2.0: paragraphs to add — the brand's evergreen (2.7.2; was OGM green). */
-li.ogm-eqa-add              { border-left-color: #244B43; } .ogm-eqa-add .ogm-eqa-note-type              { color: #244B43; }
+/* 2.12.0: Reader connection — this post's level, the reading, its ideas (the
+   brand's copper; the label text is darker, 6.8:1). */
+.ogm-eqa-box .ogm-eqa-connection-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; margin: 0 0 .6rem; }
+.ogm-eqa-box .ogm-eqa-connection-row label { color: #50575e; }
+.ogm-eqa-box .ogm-eqa-connection-row select { flex: 1 1 9rem; min-width: 0; max-width: 100%; }
+.ogm-eqa-box .ogm-eqa-connection-summary { margin: 0 0 .7rem; line-height: 1.45; overflow-wrap: anywhere; }
+li.ogm-eqa-idea             { border-left-color: #BA681D; } .ogm-eqa-idea .ogm-eqa-note-type              { color: #8a4a1d; }
+.ogm-eqa-idea .ogm-eqa-note-text { font-weight: 600; }
+.ogm-eqa-box ul.ogm-eqa-ideas li.ogm-eqa-idea:last-child { margin-bottom: .2rem; }
+.ogm-eqa-box .ogm-eqa-section-connection .ogm-eqa-new-notes-row { margin: 0 0 .7rem; }
+.ogm-eqa-box .ogm-eqa-ideas + .ogm-eqa-foot { margin-top: .9rem; }
+/* 2.2.0: paragraphs to add — the brand's green (2.12.5: the new kit's). */
+li.ogm-eqa-add              { border-left-color: #206254; } .ogm-eqa-add .ogm-eqa-note-type              { color: #206254; }
 .ogm-eqa-add .ogm-eqa-note-text { font-weight: 600; }
 /* 2.6.0: with a draft, what it does is a small caption and the draft reads like story text. */
 .ogm-eqa-add .ogm-eqa-note-text.ogm-eqa-add-caption { margin-bottom: .3rem; font-size: 12px; font-weight: 400; color: #646970; }
@@ -541,7 +546,7 @@ mark.ogm-eqa-flag {
 .ogm-eqa-stat .v { font-size: 1.4rem; font-weight: 700; margin-top: .15rem; color: #1d2327; }
 
 .ogm-eqa-bars { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin: .3rem 0 .2rem; }
-.ogm-eqa-bars span { flex: 1; background: #244B43; border-radius: 2px 2px 0 0; min-height: 2px; opacity: .85; }
+.ogm-eqa-bars span { flex: 1; background: #206254; border-radius: 2px 2px 0 0; min-height: 2px; opacity: .85; }
 .ogm-eqa-bars span:hover { opacity: 1; }
 
 .ogm-eqa-cost-table { width: 100%; border-collapse: collapse; font-size: 13px; }
@@ -558,7 +563,7 @@ mark.ogm-eqa-flag {
 .ogm-eqa-request-log td.ogm-eqa-wrap { white-space: normal; min-width: 12rem; }
 
 .ogm-eqa-budget-bar { height: 10px; background: #eef0f1; border-radius: 999px; overflow: hidden; margin: .3rem 0; }
-.ogm-eqa-budget-bar span { display: block; height: 100%; background: #244B43; }
+.ogm-eqa-budget-bar span { display: block; height: 100%; background: #206254; }
 .ogm-eqa-budget-bar.is-warn span { background: #dba617; }
 .ogm-eqa-budget-bar.is-bad span { background: #d63638; }
 
@@ -571,3 +576,11 @@ mark.ogm-eqa-flag {
 .ogm-eqa-price .ogm-eqa-price-fields input { width: 6em; }
 .ogm-eqa-recheck { margin: .9rem 0 .2rem; }
 .ogm-eqa-recheck legend { margin-bottom: .2rem; font-weight: 600; }
+
+/* ---------- Settings: the Reader connection slider (2.12.0) ---------- */
+.ogm-eqa-connection-setting { max-width: 25rem; margin: .8rem 0 1rem; }
+.ogm-eqa-connection-setting .ogm-eqa-connection-range { display: block; width: 100%; margin: 0; accent-color: #206254; }
+.ogm-eqa-connection-ends { display: flex; justify-content: space-between; gap: 1rem; margin-top: .2rem; font-size: 12px; color: #646970; }
+.ogm-eqa-connection-setting .ogm-eqa-connection-name { margin: .7rem 0 0; font-weight: 600; }
+/* Room for the longest description, so the page below holds still as the slider moves. */
+.ogm-eqa-connection-setting .description { min-height: 3em; margin-top: .15rem; }

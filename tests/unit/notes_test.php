@@ -237,7 +237,7 @@ $ins = $GLOBALS['wpdb']->inserts;
 check(count($ins) === 1 && ($ins[0]['data']['kind'] ?? '') === 'notes' && $ins[0]['data']['input_tokens'] === 1500 && $ins[0]['data']['post_id'] === 42, 'generate: ledger row kind=notes', json_encode($ins));
 check($stored['cost'] === $ins[0]['data']['cost_micros'] && $stored['cost'] > 0, 'generate: stored cost = ledger cost');
 $sent = body_of();
-check($sent['instructions'] === OGM_Editorial_QA::default_notes_instructions() . "\n\n" . OGM_Editorial_QA::adds_instruction(2) . "\n\n" . OGM_Editorial_QA::wording_instructions(), 'generate: default prompt + the count line (2.5.0) + the wording block sent');
+check($sent['instructions'] === OGM_Editorial_QA::default_notes_instructions() . "\n\n" . OGM_Editorial_QA::adds_instruction(2) . "\n\n" . OGM_Editorial_QA::wording_instructions() . "\n\n" . OGM_Editorial_QA::connection_instructions(4), 'generate: default prompt + the count line (2.5.0) + the wording block + the Reader connection block (2.12.0) sent');
 check(strpos($sent['input'], '[3] “This is long overdue,” Mayor Jane Doe said.') !== false, 'generate: quote reaches the model as a numbered paragraph');
 check($GLOBALS['cd_http_log'][0]['args']['timeout'] === 90, 'generate: 90 s timeout');
 
@@ -276,7 +276,7 @@ $GLOBALS['cd_filters']['ogm_eqa_notes_request_options'] = function ($o) { $o['ti
 cd_http_reply(200, anthropic_ok(['something' => 'else']));
 $r = cd_call('generate_editor_notes', story_post(), OGM_Editorial_QA::settings());
 check(is_wp_error($r) && $r->get_error_code() === 'ogm_eqa_bad_structured', 'generate: wrong shape → error');
-check(body_of()['system'] === "MY CUSTOM PROMPT\n\n" . OGM_Editorial_QA::adds_instruction(2) . "\n\n" . OGM_Editorial_QA::wording_instructions() && body_of()['model'] === 'claude-haiku-4-5', 'generate: custom prompt (+ the fixed count line and wording block) + anthropic model');
+check(body_of()['system'] === "MY CUSTOM PROMPT\n\n" . OGM_Editorial_QA::adds_instruction(2) . "\n\n" . OGM_Editorial_QA::wording_instructions() . "\n\n" . OGM_Editorial_QA::connection_instructions(4) && body_of()['model'] === 'claude-haiku-4-5', 'generate: custom prompt (+ the fixed count line, wording and Reader connection blocks) + anthropic model');
 check($GLOBALS['cd_http_log'][0]['args']['timeout'] === 33, 'generate: request-options filter applies');
 
 /* ------------------------------------------------------------- rendering */

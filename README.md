@@ -5,11 +5,11 @@
 **Requires at least:** 6.0
 **Tested up to:** 7.1
 **Requires PHP:** 8.0
-**Stable tag:** 2.11.0
+**Stable tag:** 2.12.5
 **License:** GPL-2.0-or-later
 **License URI:** https://www.gnu.org/licenses/gpl-2.0.html
 
-**Your AI copy desk for WordPress.** One click in the post editor — **Check this post** — checks the story for typos and clear grammar errors and, if you like, adds **Editor's Notes**: two paragraphs (or one, or three) written out in plain words, ready to paste into the story where each one goes — plus smaller ideas such as missing context, open questions, other perspectives, and sources. Works with OpenAI or Anthropic (Claude), on your own API key.
+**Your AI copy desk for WordPress.** One click in the post editor — **Check this post** — checks the story for typos and clear grammar errors and, if you like, adds **Editor's Notes**: two paragraphs (or one, or three) written out in plain words, ready to paste into the story where each one goes — plus smaller ideas such as missing context, open questions, other perspectives, and sources. **Reader connection** says whether the story has the feeling you want it to have, and how to bring readers closer. Works with OpenAI or Anthropic (Claude), on your own API key.
 
 ## Description
 
@@ -17,6 +17,7 @@ Copydesk puts a small **Copydesk** box in the post editor's sidebar. When a writ
 
 - **Typos & grammar** — **Clean** or **N to fix** beside the section's title, and a short list of fixes that read wrong → right (~~teh budget~~ → **the budget**), plus places where the story contradicts itself, such as "Doe, 52 or Doe, 54 — the story says both; check which is right".
 - **Editor's Notes** (optional) — **paragraphs to paste** (two by default), each placed after the paragraph it belongs with and written out in plain words, ready to copy and paste, then up to five smaller suggestions folded under **More suggestions**.
+- **Reader connection** (optional, with Editor's Notes) — whether the post is cooler or hotter than the level of feeling you set for the site, why, and up to three ways to change that.
 
 The two run side by side, and each shows as soon as it's ready, so the typo list usually appears first.
 
@@ -60,6 +61,20 @@ Tick **Include Editor's Notes** in **Copydesk → Settings** (on by default for 
 - **Kept on a re-check.** Check a post again and its notes stay as they are while the typos are checked again, so the paragraphs a writer is pasting don't change under them. Click **Write new notes** in the box for a fresh set, or choose **Write new notes every time** in Settings. If writing new notes fails, the earlier ones stay in the box under the error.
 - **Knows what's already linked.** Linked words are marked as links in what the notes read (the addresses themselves are never sent), so notes don't ask for a source the story already links.
 - **Editable prompts.** Both prompts are shown in Settings with a **Reset to default** button.
+
+### Reader connection (optional)
+
+Some sites want just the facts. Others publish commentary and essays that should move people. Set the level you want with one slider in **Copydesk → Settings → Reader connection**, and each check says how the post compares.
+
+- **Five levels:** Just the facts, Restrained, Balanced, **Heartfelt** (the default) and Full voice. The slider sets how much feeling posts should have, not which side they take: a news story can move people without a word of opinion.
+- **Your writers' voice stays.** At **Heartfelt** and **Full voice**, no post is too hot. Copydesk never suggests toning down an opinion, a jab or outrage, whichever side it comes from. At **Full voice** it may suggest sharpening one.
+- **What a check says:** cooler than the level, right for it, or (at the first three levels) hotter, with one sentence on why. There's no score.
+- **Up to three suggestions**, each tied to a paragraph: bring a person up from the end, say what's at stake for the reader, end on the people instead of the date. At **Heartfelt** and **Full voice** Copydesk asks for three different ones, built on the story's own people and facts, most with a line to paste. For a post that runs hotter than one of the first three levels, they name what to cut or cool.
+- **Sample lines.** A suggestion may come with a line or two to copy, built from the story's own facts. Copydesk drops a line that has a number the story doesn't, a quotation, a blank, or "I" or "we", and one that repeats a sentence of the story. It can't check names or claims, or words such as "one", "half" and "first", so read each line before you paste it.
+- **A level for one post.** Writers can choose another level in the post's Copydesk box: a straight news report on an opinion site, or a personal essay on a news site. It saves as soon as it's chosen.
+- **What it won't do.** It's told never to invent a detail or a feeling, never to claim more than the story shows, and to treat anyone who died or was hurt with dignity. At the first three levels it's also told never to suggest name-calling or stirring up fear or contempt; at Full voice, never to mock a victim or aim at anyone's race, religion, ethnicity, sex or disability. It never edits the post.
+- **Costs little.** It comes in the same request as Editor's Notes, so it adds no request of its own and needs Editor's Notes on. Untick it in Settings to turn it off.
+- **Kept with the notes.** When the post or its level changes, the box says the reading is out of date; **Write new notes** makes a new one.
 
 ### Keeping costs predictable
 
@@ -121,6 +136,10 @@ It caps how long the AI's typo list can be for a **single** check — i.e. how m
 ### Does it change my content?
 
 No. Copydesk never edits your posts. It only reports suspected typos and grammar errors — and, with Editor's Notes on, suggestions — for a human to act on. The highlights on the typos in the editor are drawn over the post, never into it: nothing is added to what you save or publish. (Settings → **Mark the typos in the post** turns them off.)
+
+### Does Reader connection push opinion or sensationalism?
+
+That's up to your site. The slider sets how much a post should move its readers, not which side it takes, and the AI is told to stay inside the story's facts at every level. At **Just the facts**, **Restrained** and **Balanced**, it says what to cool down when a post runs hot. At **Heartfelt** and **Full voice**, strong opinion is treated as the writer's voice and is never toned down; at Full voice, suggestions can sharpen it. Its suggestions are for a person to weigh; nothing changes in the post until someone edits it.
 
 ### I don't see the Typos & grammar column on the Posts list.
 
@@ -201,6 +220,46 @@ With OpenAI, requests run in OpenAI's background mode, which means OpenAI keeps 
 6. The Posts list's Typos & grammar column, with Check on a post never checked.
 
 ## Changelog
+
+### 2.12.5
+- **New look.** The Settings and Costs pages have the new Copydesk logo, an owl with an open caret for a beak, and its greens on the tabs, buttons and focus rings. The admin menu shows the new owl, and in the post editor the paragraphs to add are marked in the new green. Checks and prompts are unchanged, and so are your site's pages.
+
+### 2.12.4
+**Up-to-date model prices for Costs and the monthly budget.**
+- **GPT-6.2 Astra, GPT-6.3 Astra and GPT-5.6 Sol were estimated too low,** so a monthly budget would have let through more checks than it should. They now use their list prices.
+- **GPT-6.2 Sol and Claude Opus 5.6 were estimated too high.** They now have their own prices, too.
+- New checks use the new prices; costs already recorded stay as they were. If you entered your own price for a model in Settings, Copydesk still uses yours.
+
+### 2.12.3
+**Stronger Reader connection suggestions.**
+- **Three real ideas, not one vague one.** At Heartfelt and Full voice, Copydesk now asks for three different suggestions, each naming a person or fact in the story, and most with a line ready to paste. "State your view" is no longer a suggestion.
+- **Lines with some punch.** The AI is shown the difference between a flat line and one that lands. At Full voice, at least one line should carry a verdict in the post's own voice.
+- **Fixed:** a sample line that wrote "55 percent" was dropped when the story spelled it "Fifty-five percent." "Ninety-eight" is now checked as 98, too.
+- The first three levels ask for exactly what they did before.
+
+### 2.12.2
+**Reader connection respects an opinionated voice.**
+- **At Heartfelt and Full voice, no post is too hot.** Copydesk no longer suggests cooling or cutting political framing, a jab or outrage at those levels, whichever side it comes from. The first three levels work as before.
+- **Full voice can sharpen.** Its suggestions may ask for a headline with more bite, a jab that lands, or a line of outrage that sets up what follows, still built from the story's own facts.
+- **Fixed:** Full voice could say a post was right for its level and still list ways to cool it.
+- **Older readings** that suggested toning a post down at these levels aren't shown any more. **Write new notes** has the post read again.
+
+### 2.12.1
+**Fixes from a review of 2.12.0.**
+- **The level menu follows the post.** If someone changes a post's level in another tab, the menu now shows it after the next check. If the server's answer is lost while a level saves, Copydesk asks whether it was stored instead of saying it wasn't.
+- **Messages show where you clicked.** When **Write new notes** in Reader connection is refused by the check limit, that section says so. When the notes fail, it points to the reason.
+- **Sample lines are checked more closely.** Counts written as words ("nine veterans"), quotations in single quotation marks, and a sentence copied from the story beside a new one are caught too. Lines about a coal mine, I-95 or World War I are no longer mistaken for the writer speaking.
+- **Link markers** the AI may repeat from the text it reads (⟦ ⟧) are removed from notes, drafts and sample lines.
+- **Keyboard and screen readers.** Focus goes to the section's title when the button that had it is gone, and the page doesn't scroll. The level menu's name says it's for Reader connection, and after a new level is saved, what to do next is read aloud.
+
+### 2.12.0
+**Reader connection: does the post have the feeling you want it to have?**
+- **A slider in Settings** sets how much feeling posts should have, from **Just the facts** to **Full voice**. It starts at **Heartfelt**. It's about feeling, not opinion against news.
+- **Each check says how the post compares** — cooler than the level, right for it, or hotter — with one sentence on why and up to three suggestions, each tied to a paragraph. Some come with a sample line to copy, built from the story's own facts. A line with a figure the story doesn't have, a quotation, a blank, or "I" or "we" is dropped.
+- **Writers can choose another level for one post** in its Copydesk box. It saves as soon as it's chosen, without saving the post.
+- **No extra request.** It comes with Editor's Notes, so it needs them on. Untick **Reader connection** in Settings to turn it off; what Copydesk sends is then exactly what 2.11.0 sent.
+- **Posts already checked** keep their notes. Click **Write new notes** in the box to have one read for this.
+- **Fixed: keyboard focus after a section of the box redraws** goes back to the control it was on. Before, it went to whatever was now in the same place, which could be **Write new notes**.
 
 ### 2.11.0
 **Headline typos are highlighted in the classic editor.**
@@ -533,6 +592,24 @@ Security & cost hardening:
 - Structured-output typo scanning via the OpenAI Responses API; admin page, meta box, and Posts list column.
 
 ## Upgrade Notice
+
+### 2.12.5
+A new logo and colours on Copydesk's admin pages. Nothing else changes.
+
+### 2.12.4
+Corrects the list prices behind Costs and the monthly budget for GPT-6.2 and 6.3 Astra, GPT-6.2 Sol, GPT-5.6 Sol and Claude Opus 5.6. No settings change.
+
+### 2.12.3
+Reader connection gives stronger suggestions at Heartfelt and Full voice: three different ones, most with a line to paste. No settings change. Posts already read need Write new notes.
+
+### 2.12.2
+Reader connection no longer suggests toning down opinion, jabs or outrage at Heartfelt and Full voice. For an opinion site, Full voice can also suggest sharpening them. Posts already read need Write new notes.
+
+### 2.12.1
+New: Reader connection says whether each post has the feeling you want, with up to three suggestions. It's on at Heartfelt wherever Editor's Notes are on. For a straight news site, move the slider in Settings or untick it. No extra requests; Editor's Notes cost slightly more. With fixes from a review of 2.12.0.
+
+### 2.12.0
+New: Reader connection says whether each post has the feeling you want, with up to three suggestions. It's on at Heartfelt wherever Editor's Notes are on. For a straight news site, move the slider in Settings or untick it. No extra requests; Editor's Notes cost slightly more.
 
 ### 2.11.0
 Headline typos are now highlighted in the classic editor's title field, as the story's are. Display only; no settings change.

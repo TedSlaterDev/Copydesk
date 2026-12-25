@@ -2,7 +2,7 @@
  /**
  * Plugin Name:       Copydesk (AI Editorial QA)
  * Description:       Your AI copy desk — one click in the post editor checks typos and grammar and adds Editor’s Notes (OpenAI or Anthropic).
- * Version:           2.11.0
+ * Version:           2.12.5
  * Requires PHP:      8.0
  * Requires at least: 6.0
  * Author:            Orchard Grove Media, LLC
@@ -15,7 +15,7 @@
 
 if (!defined('ABSPATH')) exit;
 
-define('OGM_EQA_VERSION', '2.11.0');
+define('OGM_EQA_VERSION', '2.12.5');
 
 class OGM_Editorial_QA {
     const OPT_KEY    = 'ogm_eqa_settings';
@@ -115,6 +115,51 @@ class OGM_Editorial_QA {
     // finds a story that contradicts itself). 'verify' stays above so older
     // records still show.
     const NOTE_TYPES_ASKED = ['context', 'question', 'perspective', 'source'];
+
+    // Reader connection (2.12.0): how much feeling a post should have, from
+    // straight news to a personal essay — not opinion against news. The site's
+    // level is the connection_level setting; META_CONNECTION holds a post's
+    // own (1–5; absent = the site's). It rides on the Editor's Notes request
+    // (connection_instructions()), and the reading is kept in that record:
+    // META_NOTES + 'connection' => ['level' => the level it was read for,
+    // 'fit' => cooler|right|hotter, 'summary', 'ideas' => [['paragraph',
+    // 'excerpt', 'heading', 'why', 'line'], …]].
+    // Each level: its name, and what Settings says about it.
+    const META_CONNECTION   = '_ogm_eqa_connection';
+    const CONNECTION_LEVELS = [
+        1 => ['Just the facts', 'For straight news. No suggestions to add feeling. Copydesk says so when the writing runs hotter than this.'],
+        2 => ['Restrained', 'Lets the people and the stakes in the story do the work. No appeals to the reader.'],
+        3 => ['Balanced', 'Brings the human detail forward and says plainly why it matters.'],
+        4 => ['Heartfelt', 'Leans toward an emotional response: people up front, the stakes, a strong ending. Opinions are never toned down.'],
+        5 => ['Full voice', 'For opinion and commentary. Jabs, strong framing and outrage are welcome, and suggestions can sharpen them.'],
+    ];
+    const CONNECTION_FITS   = ['cooler', 'right', 'hotter'];
+    // 2.12.2: from this level up no post is too hot. Strong opinion, jabs and
+    // outrage are the writer's voice, so nothing suggests toning them down.
+    const VOICE_LEVEL       = 4;
+    // …and an idea whose heading does so all the same is dropped: "Cool the
+    // headline", "Cut the opening political jab" — not "Cut the setup before
+    // the jab" (what's cut comes before any joining word).
+    const COOLING_RE        = '/^\W*(?:(?:cool|calm|soften|temper|tame|moderate|balance|neutrali[sz]e|depolitici[sz]e|de-?escalate|tone\b.*\bdown|dial\b.*\b(?:down|back)|lower\b.*\b(?:heat|temperature))\b|(?:cut|remove|drop|delete|trim|avoid|lose|skip|replace|rephrase|reword)\W+(?:(?!(?:so|before|after|until|to|into|for|from|that|which|with|and|or|around)\b)[\p{L}\p{N}\'’-]+\W+){0,4}(?:jabs?|digs?|snark|sarcasm|mockery|framing|outrage|loaded|charged|inflammatory|partisan|editoriali[sz]ing|opinions?|rhetoric|attitude|insults?)\b)/iu';
+    const IDEAS_MAX         = 3;
+    const LINE_MAX_CHARS    = 300; // a suggestion's sample line: a sentence or two
+    const LINE_MIN_WORDS    = 4;
+    // A first-person word outside a quotation: a sample line never speaks for
+    // the writer. "US" and "WE" as initials don't match ("us", "We" do).
+    // 2.12.1: "mine" only where it can't be a coal mine; and the phrases of
+    // NOT_FIRST_PERSON_RE (World War I, Title I, I-95, Samuel I. Cole, Our
+    // Lady of Sorrows) are taken out before the test.
+    const FIRST_PERSON_RE   = '/(?<![\p{L}\p{N}])(?:I|[Mm]e|[Mm]y|[Mm]yself|[Ww]e|us|[Oo]urs?|[Oo]urselves|of mine|(?:is|are|was|were|be) mine(?=\s*(?:[.,;:!?]|$))|Mine (?:is|are|was|were))(?![\p{L}\p{N}])/u';
+    const NOT_FIRST_PERSON_RE = '/(?<![\p{L}\p{N}])(?:(?:World War|Title|Type|Class|Phase|Part|Act|Stage|Level|Tier|Division|Article|Section|Chapter|Volume|Category|Schedule) I(?![\p{L}\p{N}\'’])|I[-‑](?=[\p{L}\p{N}])|\p{Lu}[\p{L}\'’-]+ I\.(?= \p{Lu})|Our (?=(?:Lady|Savior|Saviour|Redeemer)(?!\p{L})))/u';
+    // 2.12.1: words in single quotation marks, for a sample line (the double
+    // ones are clean_wording()'s). An apostrophe doesn't open one.
+    const SINGLE_QUOTED_RE  = '/(?<![\p{L}\p{N}])[\'‘‚‹](?=[\p{L}\p{N}]).*?[\p{L}\p{N}.,!?…][\'’‘›](?![\p{L}\p{N}])/u';
+    // 2.12.1: numbers written as words, as news style writes small ones. Not
+    // "one" ("no one"), "both", "half" or "first": those are rarely counts.
+    const NUMBER_WORDS = ['two' => 2, 'three' => 3, 'four' => 4, 'five' => 5, 'six' => 6, 'seven' => 7, 'eight' => 8, 'nine' => 9, 'ten' => 10,
+        'eleven' => 11, 'twelve' => 12, 'thirteen' => 13, 'fourteen' => 14, 'fifteen' => 15, 'sixteen' => 16, 'seventeen' => 17, 'eighteen' => 18, 'nineteen' => 19,
+        'twenty' => 20, 'thirty' => 30, 'forty' => 40, 'fifty' => 50, 'sixty' => 60, 'seventy' => 70, 'eighty' => 80, 'ninety' => 90,
+        'dozen' => 12, 'hundred' => 100, 'thousand' => 1000, 'million' => 1000000, 'billion' => 1000000000, 'trillion' => 1000000000000];
 
     // Suggested wording (2.1.0). 2.1–2.3 wrote a fact the story doesn't have
     // as a blank, [TK: what's needed] ("to come"), for the writer to fill in;
@@ -287,6 +332,8 @@ class OGM_Editorial_QA {
         add_action('wp_ajax_ogm_eqa_check_typos', [__CLASS__, 'ajax_check_typos']);
         add_action('wp_ajax_ogm_eqa_check_notes', [__CLASS__, 'ajax_check_notes']);
         add_action('wp_ajax_ogm_eqa_check_status', [__CLASS__, 'ajax_check_status']);
+        // The box's Reader connection menu: a post's own level (2.12.0).
+        add_action('wp_ajax_ogm_eqa_connection', [__CLASS__, 'ajax_connection']);
 
         // The host killed a part's request: the browser frees its lock.
         add_action('wp_ajax_ogm_eqa_release_lock', [__CLASS__, 'ajax_release_lock']);
@@ -325,6 +372,11 @@ class OGM_Editorial_QA {
             'notes_wording'      => 1,
             // How many paragraphs to add each check asks for (2.5.0): 1–3.
             'notes_adds'         => self::ADDS_MAX,
+            // Reader connection (2.12.0): each notes request also says whether
+            // the post has as much feeling as this level (CONNECTION_LEVELS),
+            // with ideas for getting it there. 4 = Heartfelt.
+            'connection_enabled' => 1,
+            'connection_level'   => 4,
             // At most check_limit checks per post every check_window minutes
             // (0 = no limit). Only checks that send a request count.
             'check_limit'        => 3,
@@ -1857,17 +1909,21 @@ class OGM_Editorial_QA {
      * list-price approximations; override precisely via the filter.
      */
     public static function model_prices() {
-        // Standard (non-batch, short-prompt) list prices, Nov 2026. Matched by
-        // longest prefix, so dated snapshots inherit their family's price.
+        // Standard (non-batch, short-prompt) list prices, checked 2026-12-23.
+        // Matched by longest prefix, so dated snapshots inherit their family's
+        // price — and so would a new minor version: give each its own line.
         $prices = [
             // OpenAI — GPT-6
+            'gpt-6.3-astra' => ['in' => 8.00, 'out' => 40.00],
+            'gpt-6.2-astra' => ['in' => 8.00, 'out' => 40.00],
             'gpt-6-astra'   => ['in' => 10.00, 'out' => 50.00],
+            'gpt-6.2-sol'   => ['in' => 2.00, 'out' => 10.00],
             'gpt-6.1-sol'   => ['in' => 2.00, 'out' => 10.00],
             'gpt-6-sol'     => ['in' => 2.00, 'out' => 10.00],
             'gpt-6.1-terra' => ['in' => 1.00, 'out' => 5.00],
             'gpt-6-luna'    => ['in' => 0.10, 'out' => 0.50],
             // OpenAI — GPT-5.x
-            'gpt-5.6-sol'   => ['in' => 4.00, 'out' => 20.00],
+            'gpt-5.6-sol'   => ['in' => 5.00, 'out' => 30.00],
             'gpt-5.6-terra' => ['in' => 2.00, 'out' => 12.00],
             'gpt-5.6-luna'  => ['in' => 0.20, 'out' => 1.20],
             'gpt-5.5'       => ['in' => 5.00, 'out' => 30.00],
@@ -1892,9 +1948,10 @@ class OGM_Editorial_QA {
             'claude-fable-5'    => ['in' => 10.00, 'out' => 50.00], // 5 and 5.1
             'claude-mythos-5-2' => ['in' => 8.00, 'out' => 40.00],
             'claude-mythos-5'   => ['in' => 10.00, 'out' => 50.00],
+            'claude-opus-5-6'   => ['in' => 4.00, 'out' => 20.00],
             'claude-opus-5-5'   => ['in' => 4.00, 'out' => 20.00],
             'claude-opus-5'     => ['in' => 5.00, 'out' => 25.00],
-            'claude-sonnet-5'   => ['in' => 2.00, 'out' => 10.00], // 5 and 5.5
+            'claude-sonnet-5'   => ['in' => 2.00, 'out' => 10.00], // 5, 5.5 and 5.6
             'claude-haiku-5-5'  => ['in' => 0.10, 'out' => 0.50],
             // Anthropic — Claude 4
             'claude-opus-4'     => ['in' => 5.00, 'out' => 25.00], // 4.5–4.8
@@ -2833,13 +2890,95 @@ NOTES;
     /**
      * Effective notes prompt: the admin's customized version when set, else
      * the default; then (2.5.0) the fixed line asking for $adds paragraphs to
-     * add; then, when $wording, the fixed drafts block. Neither is editable,
-     * so the count and the drafts' safety rules hold with a custom prompt.
+     * add; then, when $wording, the fixed drafts block; then (2.12.0), for a
+     * level of 1–5, the fixed Reader connection block. None is editable, so
+     * the count and the safety rules hold with a custom prompt.
      */
-    private static function notes_instructions($wording = false, $adds = self::ADDS_MAX) {
+    private static function notes_instructions($wording = false, $adds = self::ADDS_MAX, $level = 0) {
         $custom = self::custom_prompt(self::settings()['notes_instructions'] ?? '', self::default_notes_instructions());
         $text   = ($custom !== '' ? $custom : self::default_notes_instructions()) . "\n\n" . self::adds_instruction($adds);
-        return $wording ? $text . "\n\n" . self::wording_instructions() : $text;
+        if ($wording) $text .= "\n\n" . self::wording_instructions();
+        return isset(self::CONNECTION_LEVELS[$level]) ? $text . "\n\n" . self::connection_instructions($level) : $text;
+    }
+
+    /**
+     * The Reader connection block (2.12.0) for a post meant for $level. It
+     * comes last and says which earlier rules it sets aside (no comments on
+     * tone, or on what is already there) and for which job; the rest hold.
+     * What can be checked in the reply is checked again in build_connection().
+     */
+    public static function connection_instructions($level) {
+        $level = isset(self::CONNECTION_LEVELS[$level]) ? (int)$level : 3;
+        $name  = self::CONNECTION_LEVELS[$level][0];
+        $text  = <<<'CONNECTION'
+Reader connection. This is a separate job, returned as connection: how much feeling the post gives its readers. It is not about opinion against news. A news story can move people without a word of opinion, and a column can be cold. For this job only, set aside the rules against commenting on tone, style, or what is already there. It changes nothing about add or notes.
+
+The levels, from the least feeling to the most:
+1. Just the facts: straight news, told plainly, with no attempt to move the reader.
+2. Restrained: the people and the stakes in the story do the work. No appeals to the reader.
+3. Balanced: the human detail is brought forward, and the post says plainly why it matters.
+4. Heartfelt: leans toward an emotional response, with a person up front, what is at stake, and an ending that stays with the reader.
+5. Full voice: opinion or an essay, where the writer also says what they think and feel.
+
+CONNECTION;
+        $text .= "\nThis post should read at level " . $level . ', ' . $name . ".\n\n";
+        $text .= <<<'CONNECTION'
+connection has:
+%FIT%
+- summary: one sentence, under 20 words, on what in the post makes it read that way. Describe the post; never grade the writer.
+%IDEAS%
+  - paragraph: the number of the paragraph the idea is about, or that its line should follow. Use 0 for the headline or the post as a whole.
+%HEADING%
+  - why: what that does for the reader, in one sentence of under 20 words.
+%LINE%
+
+Rules for connection:
+- Feeling comes from what is true in THIS story: a person, what they stand to lose or gain, a small concrete detail, what it means for people like the reader, the order things are told in, the last line. Point to it. "Add more emotion" is useless. If the story has no person in it, say whom the writer could look for.
+- Never invent a detail, a scene, a motive, or a quote, and never say how someone felt unless the story does.
+%TONE%
+- line uses only facts that are in the story: no new name, number, date, or claim. No quotation marks, %OPINION%, and no I, we, my, or our: it must not speak for the writer. Don't copy a sentence the story already has.
+%HOT%
+- Don't repeat anything from add or notes. If the draft stops mid-thought, it was cut to fit: don't judge its ending.
+CONNECTION;
+        $voice = $level >= self::VOICE_LEVEL;
+        // 2.12.3: from VOICE_LEVEL up, three different ideas built on the
+        // story's own people and facts, most with a line to paste. Asked for
+        // "up to 3, or none", a small model settled for one vague idea.
+        $kinds = $level === 5
+            ? 'a jab where the story turns, a last line that lands, a contrast the story leaves unsaid, a buried detail brought up, or a harder headline'
+            : 'a person brought up front, a small detail that makes it real, a contrast the story leaves unsaid, what it means for people like the reader, or a last line that stays with them';
+        $text  = strtr($text, [
+            '%IDEAS%'   => $voice
+                ? '- ideas: 3 changes that would make the post hit harder, the strongest first. Fewer only when the story truly offers nothing more. Make them different kinds, such as ' . $kinds . '. Each has:'
+                : '- ideas: up to 3 changes that would bring the post to that level, the most useful first. Return none when nothing would clearly help. Each has:',
+            '%HEADING%' => $voice
+                ? '  - heading: what to do, in 3 to 8 words, naming the person or fact it uses, such as ' . ($level === 5 ? '"Answer the mayor with her own budget", "Land a jab on the new lobby", or "End on the locked gate"' : '"Open on the man who still shows up", "Show the empty lunch table", or "End on the locked gate"') . '. Word each one differently. Never a general instruction, such as "State your view" or "Add a personal voice".'
+                : '  - heading: what to do, in 3 to 8 words, such as "Bring the shop owner up from the end".',
+            '%LINE%'    => $voice
+                ? "  - line: one or two sentences to paste after that paragraph. At least two of the ideas need one. It is what the writer will judge you by, so make it a line they'd be proud to publish: short, in plain words, one hard fact or one sharp contrast from the story, the punch at the end. Not a summary, and not a comment on the story. Flat: The council ended the lunch in May. It approved a new lobby in June. Better: There was no money for the veterans' lunch. There was money for a new lobby. " . ($level === 5 ? "Best, with a verdict: City Hall found the money. It just didn't find it for them. At least one line has a verdict like that, as strong as the post's own attitude and resting on the story's facts. " : '') . "Use \"\" only when the idea is to move, cut, or find out something."
+                : '  - line: one or two sentences to paste after that paragraph, or "" when the idea is to move, cut, or find out something.',
+            '%FIT%'     => $voice
+                ? '- fit: "cooler" when the post clearly gives readers less feeling than that level, otherwise "right". No post has too much feeling or opinion for this level.'
+                : '- fit: "cooler" when the post clearly gives readers less feeling than that level, "hotter" when it clearly gives more, "right" when it is close. When in doubt, "right".',
+            '%TONE%'    => $voice
+                ? "- Strong opinion, political framing, jabs, sarcasm, loaded words, and outrage are the writer's voice, in the headline and everywhere else. This site wants them, whichever side they come from. They are strengths, never faults: don't call them a problem in summary or why.\n"
+                    . "- Never suggest cooling, softening, balancing, neutralizing, or cutting any of that. Every idea adds something, brings something forward, or makes it hit harder.\n"
+                    . '- Stay inside the facts: never suggest claiming more than the story shows, and keep "alleged" or "accused" where the story has it. Where someone died or was hurt, treat them with dignity. The anger belongs to what was done and to whoever allowed it.'
+                : '- Never suggest exaggerating, name-calling, or stirring up fear or contempt. Where someone died or was hurt, choose dignity over drama.',
+            '%OPINION%' => $level === 5 ? "no opinion stronger than the post's own" : 'no opinion',
+            '%HOT%'     => $voice
+                ? '- When the post already hits hard, look for what would make it hit harder still.'
+                : '- When fit is "hotter", each idea says what to cut or cool, naming the words, and line is "".',
+        ]);
+        if ($level === 1) {
+            $text .= "\n- At this level never suggest adding feeling. Return ideas only when fit is \"hotter\".";
+        } elseif ($level === 2) {
+            $text .= "\n- At this level never suggest speaking to the reader or telling them what to feel.";
+        } elseif ($level === 5) {
+            $text .= "\n- At this level ideas may sharpen the attitude too: a headline with more bite, a jab that lands, a line of outrage that sets up the next part, a last line that stings. Aim at what officials, institutions, and public figures did, said, or allowed. Never mock a victim, and never aim at anyone's race, religion, ethnicity, sex, or disability.";
+            $text .= "\n- Ask for the writer's own view only when you can't find 3 stronger ideas, and only as an exact question about a fact in the story. Leave its line \"\", and never say what the opinion should be.";
+        }
+        return $text;
     }
 
     /** 2.5.0: the fixed line that sets how many paragraphs to add. */
@@ -2889,9 +3028,11 @@ WORDING;
      * the model writes them first, then `notes`. With $with_wording each
      * paragraph to add also has a required `wording` string (OpenAI strict
      * mode needs every property required; '' = none). 2.2.0–2.4.x asked for
-     * a note's wording too.
+     * a note's wording too. 2.12.0: with $connection, the post's Reader
+     * connection level, a third property: `connection`, the reading
+     * (build_connection()).
      */
-    private static function notes_schema($with_wording = false) {
+    private static function notes_schema($with_wording = false, $connection = 0) {
         $note = [
             'type'      => ['type' => 'string', 'enum' => self::NOTE_TYPES_ASKED],
             'paragraph' => ['type' => 'integer'],
@@ -2917,11 +3058,31 @@ WORDING;
                 ],
             ];
         };
+        $props = ['add' => $list($add), 'notes' => $list($note)];
+        if ($connection) {
+            $reading = [
+                // 2.12.2: from VOICE_LEVEL up the reply can't say "hotter".
+                'fit'     => ['type' => 'string', 'enum' => $connection >= self::VOICE_LEVEL ? ['cooler', 'right'] : self::CONNECTION_FITS],
+                'summary' => ['type' => 'string'],
+                'ideas'   => $list([
+                    'paragraph' => ['type' => 'integer'],
+                    'heading'   => ['type' => 'string'],
+                    'why'       => ['type' => 'string'],
+                    'line'      => ['type' => 'string'],
+                ]),
+            ];
+            $props['connection'] = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => $reading,
+                'required' => array_keys($reading),
+            ];
+        }
         return [
             'type' => 'object',
             'additionalProperties' => false,
-            'properties' => ['add' => $list($add), 'notes' => $list($note)],
-            'required' => ['add', 'notes'],
+            'properties' => $props,
+            'required' => array_keys($props),
         ];
     }
 
@@ -3086,9 +3247,13 @@ WORDING;
         return ['payload' => $payload] + $u;
     }
 
-    /** Tag-stripped, whitespace-folded text, cut at a word boundary to $max characters (with "…"). */
+    /**
+     * Tag-stripped, whitespace-folded text, cut at a word boundary to $max
+     * characters (with "…"). 2.12.1: without the ⟦ ⟧ that mark links in the
+     * text the AI reads (clean_body), in case it repeats them.
+     */
     private static function clip_text($s, $max) {
-        $s = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags((string)$s)));
+        $s = trim(preg_replace('/\s+/u', ' ', str_replace(['⟦', '⟧'], '', wp_strip_all_tags((string)$s))));
         if (mb_strlen($s) > $max) {
             $s = rtrim(preg_replace('/\S+$/u', '', mb_substr($s, 0, $max))) . '…';
         }
@@ -3207,8 +3372,10 @@ WORDING;
      *
      * $why (2.3.0) is set to the NO_DRAFT_REASONS code of the check that
      * failed ('empty' when there was no text), or '' when $w is kept.
+     * $max_paras, $max_chars and $min_words (2.12.0): other limits, for a
+     * Reader connection line (clean_line()).
      */
-    private static function clean_wording($w, &$why = null) {
+    private static function clean_wording($w, &$why = null, $max_paras = self::ADD_MAX_PARAS, $max_chars = self::ADD_MAX_CHARS, $min_words = self::ADD_MIN_WORDS) {
         $why = 'empty';
         if (!is_string($w)) return '';
         // Paragraph breaks (a line break, or HTML paragraph tags) are kept;
@@ -3220,10 +3387,10 @@ WORDING;
         }
         if (!$parts) return '';
         $why = 'paragraphs';
-        if (count($parts) > self::ADD_MAX_PARAS) return '';
+        if (count($parts) > $max_paras) return '';
         $w = implode("\n\n", $parts);
         $why = 'long';
-        if (mb_strlen($w) > self::ADD_MAX_CHARS) return '';
+        if (mb_strlen($w) > $max_chars) return '';
         $why = 'placeholder';
         if (preg_match(self::PLACEHOLDER_RE, $w)) return '';
         $why = 'bracket';
@@ -3234,13 +3401,126 @@ WORDING;
             if (!preg_match('/[.?!]$/u', $part)) return '';
         }
         $why = 'short';
-        if (preg_match_all('/[\p{L}\p{N}]+(?:[\'’][\p{L}]+)*/u', $w) < self::ADD_MIN_WORDS) return '';
+        if (preg_match_all('/[\p{L}\p{N}]+(?:[\'’][\p{L}]+)*/u', $w) < $min_words) return '';
         $why = 'quote';
         if (preg_match('/["“”„‟«»＂〝〞]/u', $w)) return '';
         $why = 'contact';
         if (preg_match(self::CONTACT_RE, $w)) return '';
         $why = '';
         return $w;
+    }
+
+    /**
+     * Validate the Reader connection reading (2.12.0) of a post meant for
+     * $level: ['level', 'fit', 'summary', 'ideas'], or null when the reply
+     * has none that can be used (the box then says the post wasn't read).
+     * Nothing is cooler than level 1, and (2.12.2) nothing is hotter than
+     * VOICE_LEVEL or above: a reply that says so all the same (a job started
+     * by an older version) loses its ideas and summary, which are about
+     * cooling it, and any one idea to tone the voice down is dropped. At
+     * level 1 ideas only cool a post down, and an idea for a post that runs
+     * hot never brings a line to add. As in build_adds(): text tag-stripped and
+     * length-capped, a paragraph number out of range means the whole post
+     * (0), duplicates dropped, at most IDEAS_MAX kept, in the model's order.
+     */
+    private static function build_connection($raw, array $paragraphs, $title, $level) {
+        $level = (int)$level;
+        $fit   = is_array($raw) ? (string)(is_scalar($raw['fit'] ?? null) ? $raw['fit'] : '') : '';
+        if (!isset(self::CONNECTION_LEVELS[$level]) || !in_array($fit, self::CONNECTION_FITS, true)) return null;
+        if ($level === 1 && $fit === 'cooler') $fit = 'right';
+        $voice = $level >= self::VOICE_LEVEL;
+        if ($voice && $fit === 'hotter') return ['level' => $level, 'fit' => 'right', 'summary' => '', 'ideas' => []];
+
+        $ideas = [];
+        $seen  = [];
+        $n     = count($paragraphs);
+        $list  = ($level === 1 && $fit !== 'hotter') ? [] : (array)($raw['ideas'] ?? []);
+        foreach ($list as $item) {
+            if (!is_array($item)) continue;
+            $heading = self::clip_text(is_scalar($item['heading'] ?? null) ? $item['heading'] : '', 100);
+            $key     = mb_strtolower(preg_replace('/[^\p{L}\p{N}]+/u', '', $heading));
+            if ($key === '' || isset($seen[$key])) continue;
+            $seen[$key] = true;
+            if ($voice && preg_match(self::COOLING_RE, $heading)) continue;
+
+            $para = is_numeric($item['paragraph'] ?? null) ? (int)$item['paragraph'] : 0;
+            if ($para < 0 || $para > $n) $para = 0;
+            $ideas[] = [
+                'paragraph' => $para,
+                'excerpt'   => $para ? self::paragraph_excerpt($paragraphs[$para - 1]) : '',
+                'heading'   => $heading,
+                'why'       => self::clip_text(is_scalar($item['why'] ?? null) ? $item['why'] : '', 240),
+                'line'      => $fit === 'hotter' ? '' : self::clean_line($item['line'] ?? '', $title, $paragraphs),
+            ];
+            if (count($ideas) >= self::IDEAS_MAX) break;
+        }
+        return [
+            'level'   => $level,
+            'fit'     => $fit,
+            'summary' => self::clip_text(is_scalar($raw['summary'] ?? null) ? $raw['summary'] : '', 240),
+            'ideas'   => $ideas,
+        ];
+    }
+
+    /**
+     * A Reader connection idea's sample line (2.12.0) as it may be shown, or
+     * '' when it fails a check — the idea is kept either way. The checks of
+     * clean_wording(), and stricter: a line only restates the story, so one
+     * with a number the story doesn't have is dropped, not flagged; so is one
+     * in the first person (it would speak for the writer), or with a sentence
+     * the story already has. 2.12.1: numbers in words count too, quotations
+     * in single marks, and each sentence of the line is compared.
+     */
+    private static function clean_line($line, $title, array $paragraphs) {
+        $why  = '';
+        $line = self::clean_wording($line, $why, 1, self::LINE_MAX_CHARS, self::LINE_MIN_WORDS);
+        if ($line === '' || preg_match(self::SINGLE_QUOTED_RE, $line)) return '';
+        if (preg_match(self::FIRST_PERSON_RE, (string)preg_replace(self::NOT_FIRST_PERSON_RE, ' ', $line))) return '';
+        $numbers = self::story_numbers($title, $paragraphs) + self::spelled_numbers($title . ' ' . implode(' ', $paragraphs));
+        if (self::unlisted_numbers($line, $numbers) || self::unlisted_number_word($line, $title, $paragraphs, $numbers)) return '';
+        $flat  = function ($t) { return trim(mb_strtolower((string)preg_replace('/[^\p{L}\p{N}]+/u', ' ', (string)$t))); };
+        $story = ' ' . $flat(implode(' ', $paragraphs)) . ' ';
+        foreach (array_merge([$line], (array)preg_split('/(?<=[.?!])\s+/u', $line)) as $part) {
+            $part = $flat($part);
+            if (substr_count($part, ' ') + 1 >= self::LINE_MIN_WORDS && strpos($story, ' ' . $part . ' ') !== false) return '';
+        }
+        return $line;
+    }
+
+    /**
+     * The numbers under 100 a text writes in words ("Fifty-five percent"), as
+     * figures, for a line that writes them that way (2.12.3).
+     */
+    private static function spelled_numbers($text) {
+        $small = array_filter(self::NUMBER_WORDS, function ($n) { return $n < 100; });
+        $units = ['one' => 1] + array_filter($small, function ($n) { return $n < 10; });
+        $out   = [];
+        preg_match_all('/(?<![\p{L}\p{N}])(' . implode('|', array_keys($small)) . ')(?:[-‑ ](' . implode('|', array_keys($units)) . '))?(?![\p{L}\p{N}])/u', mb_strtolower((string)$text), $m, PREG_SET_ORDER);
+        foreach ($m as $x) {
+            $n = $small[$x[1]];
+            $out[(string)($n >= 20 && isset($x[2]) ? $n + $units[$x[2]] : $n)] = true;
+        }
+        return $out;
+    }
+
+    /**
+     * Whether a sample line has a number written as a word (NUMBER_WORDS)
+     * that the story has neither as that word nor as its figure (2.12.1).
+     * "Ninety-eight" is 98, not a 90 and an 8 found elsewhere (2.12.3).
+     */
+    private static function unlisted_number_word($line, $title, array $paragraphs, array $story_numbers) {
+        $words = function ($t) { return array_flip((array)preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower((string)$t), -1, PREG_SPLIT_NO_EMPTY)); };
+        $story = $words($title . ' ' . implode(' ', $paragraphs));
+        $pair  = '/(?<![\p{L}\p{N}])(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[-‑ ](?:one|two|three|four|five|six|seven|eight|nine)(?![\p{L}\p{N}])/iu';
+        preg_match_all($pair, (string)$line, $m);
+        if (array_diff_key(self::spelled_numbers(implode(', ', $m[0])), $story_numbers)) return true;
+        $line = (string)preg_replace($pair, ' ', (string)$line);
+        foreach (array_keys($words($line)) as $w) {
+            $w = rtrim((string)$w, 's'); // "dozens", "thousands"
+            if (!isset(self::NUMBER_WORDS[$w])) continue;
+            if (!isset($story[$w]) && !isset($story[$w . 's']) && !isset($story_numbers[(string)self::NUMBER_WORDS[$w]])) return true;
+        }
+        return false;
     }
 
     /**
@@ -3263,7 +3543,8 @@ WORDING;
      * tags stripped and entities decoded until nothing changes (so
      * "&ldquo;" or a double-encoded "&amp;rdquo;" can't hide a quotation
      * mark from the checks and then be shown as one), invisible characters
-     * removed, NBSP and other spaces folded, NFC.
+     * and (2.12.1) the ⟦ ⟧ link markers removed, NBSP and other spaces
+     * folded, NFC.
      */
     private static function plain_wording($w) {
         for ($i = 0; $i < 4; $i++) {
@@ -3275,6 +3556,7 @@ WORDING;
             $n = normalizer_normalize($w, Normalizer::FORM_C);
             if (is_string($n)) $w = $n;
         }
+        $w = str_replace(['⟦', '⟧'], '', $w);
         $w = preg_replace('/[\x{00AD}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2064}\x{FEFF}]/u', '', $w);
         $w = preg_replace('/[\s\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]+/u', ' ', (string)$w);
         return trim((string)$w);
@@ -3365,7 +3647,26 @@ WORDING;
             'max_tokens' => self::NOTES_MAX_TOKENS + self::thinking_allowance((string)($opts['effort'] ?? '')),
             'wording'    => !empty($s['notes_wording']),
             'adds'       => self::adds_count($s['notes_adds'] ?? self::ADDS_MAX),
+            'connection' => self::connection_level($post->ID, $s), // 2.12.0
         ];
+    }
+
+    /** A post's own Reader connection level (1–5), or 0 when it uses the site's (2.12.0). */
+    private static function own_connection_level($post_id) {
+        $own = get_post_meta((int)$post_id, self::META_CONNECTION, true);
+        return (is_numeric($own) && isset(self::CONNECTION_LEVELS[(int)$own])) ? (int)$own : 0;
+    }
+
+    /** The site's Reader connection level, 1–5 (2.12.0). */
+    private static function site_connection_level($s) {
+        $v = $s['connection_level'] ?? null;
+        return is_numeric($v) ? max(1, min(5, (int)$v)) : self::defaults()['connection_level'];
+    }
+
+    /** The level a post is read for (2.12.0): its own, else the site's; 0 = Reader connection is off. */
+    private static function connection_level($post_id, $s) {
+        if (empty($s['connection_enabled']) || empty($s['notes_enabled'])) return 0;
+        return self::own_connection_level($post_id) ?: self::site_connection_level($s);
     }
 
     /**
@@ -3403,6 +3704,7 @@ WORDING;
             'paragraphs'        => $req['m']['paragraphs'],
             'wording'           => !empty($req['wording']),
             'adds'              => self::adds_count($req['adds'] ?? self::ADDS_MAX),
+            'connection'        => (int)($req['connection'] ?? 0), // 2.12.0
             'truncated_message' => (string)($req['opts']['truncated_message'] ?? ''),
             'check_id'          => (string)($req['check_id'] ?? ''),
             'cut'               => (int)($req['m']['cut'] ?? 0), // 2.8.0
@@ -3459,6 +3761,9 @@ WORDING;
         $record['layout'] = 'grow';
         $record['add']    = self::build_adds($res['payload']['add'] ?? [], (array)$ctx['paragraphs'], $wording, (string)($ctx['title'] ?? ''), $ctx['adds'] ?? self::ADDS_MAX);
         $record['style']  = 'plain';
+        // 2.12.0: how the post reads against its Reader connection level.
+        $reading = self::build_connection($res['payload']['connection'] ?? null, (array)$ctx['paragraphs'], (string)($ctx['title'] ?? ''), $ctx['connection'] ?? 0);
+        if ($reading) $record['connection'] = $reading;
         // update_post_meta() unslashes what it's given — slash first so any
         // backslash in a note survives storage.
         if (!update_post_meta($post_id, self::META_NOTES, wp_slash(self::storable($record)))) {
@@ -3491,13 +3796,15 @@ WORDING;
     /** The notes request for $req as a direct request: the parsed reply, or a WP_Error. */
     private static function notes_call(array $req) {
         $w = !empty($req['wording']);
-        return self::call_structured($req['provider'], $req['api_key'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w), $req['max_tokens'], $req['opts']);
+        $c = (int)($req['connection'] ?? 0);
+        return self::call_structured($req['provider'], $req['api_key'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX, $c), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w, $c), $req['max_tokens'], $req['opts']);
     }
 
     /** The request body notes_call() sends for $req (what a background job sends too). */
     private static function notes_body(array $req) {
         $w = !empty($req['wording']);
-        return self::structured_body($req['provider'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w), $req['max_tokens'], $req['opts']);
+        $c = (int)($req['connection'] ?? 0);
+        return self::structured_body($req['provider'], $req['model'], self::notes_instructions($w, $req['adds'] ?? self::ADDS_MAX, $c), self::notes_input($req['m']), 'editor_notes', self::notes_schema($w, $c), $req['max_tokens'], $req['opts']);
     }
 
     /**
@@ -3558,6 +3865,7 @@ WORDING;
             'max_tokens' => self::NOTES_MAX_TOKENS + self::thinking_allowance($effort),
             'wording'    => !empty($job['wording']),
             'adds'       => self::adds_count($job['adds'] ?? self::ADDS_MAX),
+            'connection' => (int)($job['connection'] ?? 0),
         ];
         $t0  = microtime(true);
         $res = self::notes_call($req);
@@ -3693,6 +4001,13 @@ WORDING;
         $out['notes_wording'] = empty($input['notes_wording']) ? 0 : 1;
         $out['notes_adds']    = (isset($input['notes_adds']) && is_numeric($input['notes_adds']))
             ? self::adds_count($input['notes_adds']) : $d['notes_adds'];
+        // 2.12.0: Reader connection. The form always sends both (a hidden 0
+        // stands in for an unticked box), so a missing one — a Settings page
+        // opened before the update — keeps what's stored.
+        $out['connection_enabled'] = isset($input['connection_enabled'])
+            ? (empty($input['connection_enabled']) ? 0 : 1)
+            : (empty($stored['connection_enabled'] ?? $d['connection_enabled']) ? 0 : 1);
+        $out['connection_level']   = self::site_connection_level(isset($input['connection_level']) ? $input : $stored);
         $ni = isset($input['notes_instructions']) ? self::normalize_prompt($input['notes_instructions']) : '';
         if ($ni === self::normalize_prompt(self::default_notes_instructions())) $ni = '';
         $out['notes_instructions'] = $ni;
@@ -3800,43 +4115,18 @@ WORDING;
     }
 
     /**
-     * Shared branded header + tab nav (Settings / Costs) for both screens.
+     * The menu icon (2.12.5): the brand kit's one-colour owl for small sizes,
+     * two eyes and an open caret. WordPress repaints each fill to match the
+     * admin colour scheme.
      */
-    /*
-     * The brand (2.7.2): the owl and wordmark from the Copydesk brand kit —
-     * evergreen #244B43, cream #F3E4C6, copper #D98143.
-     */
-    const OWL_HEAD = 'M54 14 C52 4 62 2 69 12 C99 37 136 45 179 47 C211 49 235 43 266 44 C354 53 412 50 446 19 C453 11 458 13 460 25 C468 64 456 91 441 111 C472 145 480 182 478 226 C475 287 440 325 391 348 L246 411 Q240 414 234 411 L91 350 C32 325 5 291 2 238 C-1 185 16 145 47 114 C30 96 24 70 28 46 C30 36 38 50 54 57 C52 42 52 27 54 14 Z';
-    const OWL_FACE = 'M240 195 C215 139 188 108 147 107 C80 103 39 158 38 221 C34 276 72 324 130 326 C181 329 214 295 240 267 C265 299 302 329 357 326 C419 324 447 277 444 220 C442 159 401 105 357 107 C305 109 263 146 240 195 Z';
-    const OWL_BROW = 'M87 163 C98 139 123 132 145 141 C160 146 171 155 177 165 C146 149 117 148 91 167 Q86 169 87 163 Z';
-    const OWL_BEAK = 'M239 228 C260 229 275 247 274 267 C270 289 252 321 243 330 Q239 335 235 329 C225 313 208 284 206 266 C203 244 220 228 239 228 Z';
-
-    /** The owl in colour, 46 px, for the screens' header (decorative: the wordmark names it). */
-    private static function owl_svg() {
-        return '<svg viewBox="-6 -6 492 426" width="46" height="40" focusable="false">'
-            . '<path fill="#244B43" d="' . self::OWL_HEAD . '"/><path fill="#F3E4C6" d="' . self::OWL_FACE . '"/>'
-            . '<path fill="#244B43" d="' . self::OWL_BROW . '"/>'
-            . '<ellipse fill="#244B43" cx="175" cy="211" rx="33" ry="42"/><ellipse fill="#244B43" cx="345" cy="203" rx="33" ry="42"/>'
-            . '<circle fill="#F3E4C6" cx="185" cy="194" r="10"/><circle fill="#F3E4C6" cx="355" cy="187" r="10"/>'
-            . '<path fill="#D98143" d="' . self::OWL_BEAK . '"/></svg>';
-    }
-
-    /** The menu icon: the owl in one colour — the face cut out, no eyebrow or eye highlights (the kit's small-size form). WordPress repaints the fill to match the admin colour scheme. */
     private static function menu_icon() {
-        $svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 492 426">'
-            . '<path fill="#a7aaad" fill-rule="evenodd" d="' . self::OWL_HEAD . ' ' . self::OWL_FACE . '"/>'
-            . '<ellipse fill="#a7aaad" cx="175" cy="211" rx="33" ry="42"/><ellipse fill="#a7aaad" cx="345" cy="203" rx="33" ry="42"/>'
-            . '<path fill="#a7aaad" d="' . self::OWL_BEAK . '"/></svg>';
+        $svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><path fill="#a7aaad" fill-rule="evenodd" d="M8 10 Q64 34 120 10 L113 34 Q140 77 91 106 L64 82 L37 106 Q-12 77 15 34ZM21 61a20 20 0 1 0 40 0a20 20 0 1 0 -40 0ZM107 61C107 72.05 98.05 81 87 81C75.95 81 67 72.05 67 61C67 49.95 75.95 41 87 41C98.05 41 107 49.95 107 61Z"/><path fill="#a7aaad" fill-rule="evenodd" d="M32 62a10 10 0 1 0 20 0a10 10 0 1 0 -20 0ZM96 62C96 67.52 91.52 72 86 72C80.48 72 76 67.52 76 62C76 56.48 80.48 52 86 52C91.52 52 96 56.48 96 62Z"/><path fill="#a7aaad" fill-rule="evenodd" d="M43 115L64 91 L85 115 H70 L64 108 L58 115Z"/></svg>';
         return 'data:image/svg+xml;base64,' . base64_encode($svg);
     }
 
-    /** The wordmark "Copydesk" (Poppins ExtraBold, outlined by the brand kit). */
-    private static function wordmark_svg() {
-        return '<svg viewBox="0 0 515.1 100.8" role="img" aria-label="Copydesk" focusable="false"><g fill="#244B43" transform="translate(-3.2 74)">'
-            . '<path d="M38.3 -71.2Q51.5 -71.2 60.5 -64.15Q69.5 -57.1 72.1 -45H51Q49.1 -49 45.75 -51.1Q42.4 -53.2 38 -53.2Q31.2 -53.2 27.15 -48.35Q23.1 -43.5 23.1 -35.4Q23.1 -27.2 27.15 -22.35Q31.2 -17.5 38 -17.5Q42.4 -17.5 45.75 -19.6Q49.1 -21.7 51 -25.7H72.1Q69.5 -13.6 60.5 -6.55Q51.5 0.5 38.3 0.5Q27.9 0.5 19.9 -4.05Q11.9 -8.6 7.55 -16.75Q3.2 -24.9 3.2 -35.4Q3.2 -45.8 7.55 -53.95Q11.9 -62.1 19.9 -66.65Q27.9 -71.2 38.3 -71.2Z"/><path d="M77.4 -28.1Q77.4 -36.8 81.25 -43.3Q85.1 -49.8 91.75 -53.3Q98.4 -56.8 106.8 -56.8Q115.2 -56.8 121.85 -53.3Q128.5 -49.8 132.35 -43.3Q136.2 -36.8 136.2 -28.1Q136.2 -19.4 132.35 -12.85Q128.5 -6.3 121.8 -2.8Q115.1 0.7 106.7 0.7Q98.3 0.7 91.65 -2.8Q85 -6.3 81.2 -12.8Q77.4 -19.3 77.4 -28.1ZM116.3 -28.1Q116.3 -33.8 113.55 -36.8Q110.8 -39.8 106.8 -39.8Q102.8 -39.8 100.1 -36.8Q97.4 -33.8 97.4 -28.1Q97.4 -22.3 100 -19.3Q102.6 -16.3 106.7 -16.3Q110.8 -16.3 113.55 -19.35Q116.3 -22.4 116.3 -28.1Z"/><path d="M179.4 -56.8Q186.1 -56.8 191.55 -53.3Q197 -49.8 200.15 -43.3Q203.3 -36.8 203.3 -28.1Q203.3 -19.4 200.15 -12.85Q197 -6.3 191.55 -2.8Q186.1 0.7 179.4 0.7Q173.7 0.7 169.55 -1.6Q165.4 -3.9 163 -7.8V26.8H143.4V-56.1H163V-48.3Q165.3 -52.2 169.5 -54.5Q173.7 -56.8 179.4 -56.8ZM173.2 -39.7Q168.9 -39.7 165.95 -36.6Q163 -33.5 163 -28.1Q163 -22.6 165.95 -19.5Q168.9 -16.4 173.2 -16.4Q177.5 -16.4 180.45 -19.55Q183.4 -22.7 183.4 -28.1Q183.4 -33.6 180.45 -36.65Q177.5 -39.7 173.2 -39.7Z"/><path d="M271 -56.1 235.4 26.7H214.1L227.5 -2.4L204.5 -56.1H226.3L238.1 -24.3L249.5 -56.1Z"/><path d="M296.1 -56.8Q301.5 -56.8 305.75 -54.55Q310 -52.3 312.4 -48.4V-74H332.1V0H312.4V-7.8Q310.1 -3.9 305.9 -1.6Q301.7 0.7 296 0.7Q289.3 0.7 283.85 -2.8Q278.4 -6.3 275.25 -12.85Q272.1 -19.4 272.1 -28.1Q272.1 -36.8 275.25 -43.3Q278.4 -49.8 283.9 -53.3Q289.4 -56.8 296.1 -56.8ZM302.3 -39.7Q297.9 -39.7 295 -36.65Q292.1 -33.6 292.1 -28.1Q292.1 -22.7 295 -19.55Q297.9 -16.4 302.3 -16.4Q306.6 -16.4 309.55 -19.5Q312.5 -22.6 312.5 -28.1Q312.5 -33.5 309.55 -36.6Q306.6 -39.7 302.3 -39.7Z"/><path d="M395.8 -24.1H358.7Q359 -19.5 361.25 -17.25Q363.5 -15 367 -15Q371.9 -15 374 -19.4H394.9Q393.6 -13.6 389.85 -9.05Q386.1 -4.5 380.4 -1.9Q374.7 0.7 367.8 0.7Q359.5 0.7 353.05 -2.8Q346.6 -6.3 342.95 -12.8Q339.3 -19.3 339.3 -28.1Q339.3 -36.9 342.9 -43.35Q346.5 -49.8 352.95 -53.3Q359.4 -56.8 367.8 -56.8Q376.1 -56.8 382.5 -53.4Q388.9 -50 392.5 -43.65Q396.1 -37.3 396.1 -28.7Q396.1 -26.4 395.8 -24.1ZM376.1 -33.6Q376.1 -37.2 373.7 -39.25Q371.3 -41.3 367.7 -41.3Q364.1 -41.3 361.8 -39.35Q359.5 -37.4 358.8 -33.6Z"/><path d="M400.4 -18.9H419.4Q419.8 -16.2 421.9 -14.7Q424 -13.2 427.1 -13.2Q429.5 -13.2 430.9 -14.2Q432.3 -15.2 432.3 -16.8Q432.3 -18.9 430 -19.9Q427.7 -20.9 422.4 -22.1Q416.4 -23.3 412.4 -24.8Q408.4 -26.3 405.45 -29.7Q402.5 -33.1 402.5 -38.9Q402.5 -43.9 405.2 -47.95Q407.9 -52 413.15 -54.4Q418.4 -56.8 425.8 -56.8Q436.8 -56.8 443.1 -51.4Q449.4 -46 450.4 -37.2H432.7Q432.2 -39.9 430.35 -41.35Q428.5 -42.8 425.4 -42.8Q423 -42.8 421.75 -41.9Q420.5 -41 420.5 -39.4Q420.5 -37.4 422.8 -36.35Q425.1 -35.3 430.2 -34.2Q436.3 -32.9 440.35 -31.3Q444.4 -29.7 447.45 -26.15Q450.5 -22.6 450.5 -16.5Q450.5 -11.6 447.65 -7.7Q444.8 -3.8 439.55 -1.55Q434.3 0.7 427.2 0.7Q419.6 0.7 413.65 -1.85Q407.7 -4.4 404.25 -8.85Q400.8 -13.3 400.4 -18.9Z"/><path d="M494.4 0 478.9 -23V0H459.3V-74H478.9V-34.1L494.4 -56.1H517.9L495.8 -27.9L518.3 0Z"/>'
-            . '</g></svg>';
-    }
-
+    /**
+     * Shared branded header + tab nav (Settings / Costs) for both screens.
+     */
     private static function render_admin_header($current) {
         $tabs = [
             'ogm-editorial-qa-settings' => ['label' => 'Settings', 'icon' => 'admin-settings'],
@@ -3845,11 +4135,9 @@ WORDING;
 
         echo '<div class="ogm-eqa-header">';
         echo '<div class="ogm-eqa-brand">';
-        // The Copydesk owl, from the brand kit (2.7.2).
-        echo '<span class="ogm-eqa-mark" aria-hidden="true">' . self::owl_svg() . '</span>';
         echo '<div class="ogm-eqa-brand-text">';
-        // The wordmark: the brand kit's Poppins ExtraBold, outlined, so no font loads (2.7.2).
-        echo '<h1 class="ogm-eqa-wordmark">' . self::wordmark_svg() . '</h1>';
+        // The brand kit's logo, owl and name in one drawing; its letters are outlined, so no font loads (2.12.5).
+        echo '<h1><img src="' . esc_url(plugin_dir_url(__FILE__) . 'logo.svg') . '" width="215" height="49" alt="Copydesk" /></h1>';
         echo '<p class="ogm-eqa-tagline">The AI copy desk for WordPress — by Orchard Grove Media</p>';
         echo '</div>';
         echo '</div>';
@@ -4210,6 +4498,29 @@ WORDING;
         echo '</td>';
         echo '</tr>';
 
+        // 2.12.0: how much feeling a post should have. The script shows the
+        // chosen level's name and description as the slider moves (data-levels);
+        // without it the saved level's stay.
+        $level  = self::site_connection_level($s);
+        $levels = array_map(function ($l) { return ['name' => $l[0], 'about' => $l[1]]; }, self::CONNECTION_LEVELS);
+        echo '<tr>';
+        echo '<th scope="row"><label for="ogm-eqa-connection">Reader connection</label></th>';
+        echo '<td>';
+        echo '<input type="hidden" name="' . esc_attr(self::OPT_KEY) . '[connection_enabled]" value="0" />';
+        echo '<label><input type="checkbox" name="' . esc_attr(self::OPT_KEY) . '[connection_enabled]" value="1" ' . checked(1, (int)$s['connection_enabled'], false) . ' /> Say whether each post has the feeling you want</label>';
+        echo '<div class="ogm-eqa-connection-setting">';
+        echo '<input id="ogm-eqa-connection" class="ogm-eqa-connection-range" name="' . esc_attr(self::OPT_KEY) . '[connection_level]" type="range" min="1" max="5" step="1" value="' . esc_attr($level) . '" list="ogm-eqa-connection-ticks" aria-valuetext="' . esc_attr(self::CONNECTION_LEVELS[$level][0]) . '" aria-describedby="ogm-eqa-connection-about" data-levels="' . esc_attr((string)wp_json_encode($levels)) . '" />';
+        echo '<datalist id="ogm-eqa-connection-ticks">';
+        foreach (array_keys(self::CONNECTION_LEVELS) as $l) echo '<option value="' . esc_attr($l) . '"></option>';
+        echo '</datalist>';
+        echo '<div class="ogm-eqa-connection-ends" aria-hidden="true"><span>' . esc_html(self::CONNECTION_LEVELS[1][0]) . '</span><span>' . esc_html(self::CONNECTION_LEVELS[5][0]) . '</span></div>';
+        echo '<p class="ogm-eqa-connection-name">' . esc_html(self::CONNECTION_LEVELS[$level][0]) . '</p>';
+        echo '<p class="description" id="ogm-eqa-connection-about">' . esc_html(self::CONNECTION_LEVELS[$level][1]) . '</p>';
+        echo '</div>';
+        echo '<p class="description">This sets how much feeling posts should have, not which side they take. Each check says whether the post is cooler or hotter than this, with up to three suggestions. At Heartfelt and Full voice no post is too hot: Copydesk never suggests toning down an opinion, a jab or outrage. Writers can choose another level for a post in its Copydesk box. It comes with Editor’s Notes, in the same request, so it needs them on.</p>';
+        echo '</td>';
+        echo '</tr>';
+
         echo '<tr>';
         echo '<th scope="row"><label for="ogm-eqa-notes-instructions">Notes instructions</label></th>';
         echo '<td>';
@@ -4316,6 +4627,8 @@ WORDING;
         $adds_n = self::adds_count($s['notes_adds'] ?? self::ADDS_MAX);
         $notes_label = !$notes_on ? 'Off' : sprintf(!empty($s['notes_wording']) ? '%d drafted %s' : '%d %s to suggest', $adds_n, $adds_n === 1 ? 'paragraph' : 'paragraphs');
         echo '<li><span class="ogm-eqa-dot ' . ($notes_on ? 'is-on' : '') . '"></span><span class="label">Editor’s Notes</span><span class="value">' . esc_html($notes_label) . '</span></li>';
+        $conn_on = $notes_on && !empty($s['connection_enabled']); // 2.12.0
+        echo '<li><span class="ogm-eqa-dot ' . ($conn_on ? 'is-on' : '') . '"></span><span class="label">Reader connection</span><span class="value">' . esc_html($conn_on ? self::CONNECTION_LEVELS[self::site_connection_level($s)][0] : 'Off') . '</span></li>';
         echo '</ul>';
         echo '</div>';
 
@@ -4637,6 +4950,10 @@ WORDING;
         echo '<p class="ogm-eqa-limit" role="status" aria-live="polite" tabindex="-1"' . ($lim['limited'] ? '' : ' hidden') . '>' . esc_html($lim['message']) . '</p>';
         echo '<p class="ogm-eqa-blanks" role="status" aria-live="polite"' . ($st['blanks']['count'] ? '' : ' hidden') . '>' . esc_html($st['blanks']['message']) . '</p>';
         self::render_section('typos', 'Typos & grammar', $st['typos']);
+        // 2.12.0: before the notes, which can be long. Its result is part of theirs.
+        if (!empty($st['notes']['connection'])) {
+            self::render_connection_section($post->ID, $s, $st['notes']['connection']);
+        }
         if ($st['notes'] !== null) {
             self::render_section('notes', 'Editor’s Notes', $st['notes']);
         }
@@ -4659,6 +4976,129 @@ WORDING;
         echo '<p class="screen-reader-text ogm-eqa-section-done" role="status" aria-live="polite"></p>';
         echo '<div class="ogm-eqa-section-body">' . $state['html'] . '</div>';
         echo '</div>';
+    }
+
+    /**
+     * The Reader connection section (2.12.0): the post's level — a menu that
+     * saves as it's changed (ogm_eqa_connection; it has no name, so saving
+     * the post never sends it) — then the reading. It is not a part of its
+     * own: its reading comes with the notes, and the script fills it in from
+     * the notes' state ('connection').
+     */
+    private static function render_connection_section($post_id, $s, array $state) {
+        $own  = self::own_connection_level($post_id);
+        $site = self::CONNECTION_LEVELS[self::site_connection_level($s)][0];
+        echo '<div class="ogm-eqa-section ogm-eqa-section-connection" data-part="connection">';
+        echo '<h3 class="ogm-eqa-section-title">Reader connection <span class="ogm-eqa-section-badge">' . (string)$state['badge'] . '</span></h3>';
+        echo '<p class="ogm-eqa-connection-row"><label for="ogm-eqa-connection-level"><span class="screen-reader-text">Reader connection for </span>This post</label> ';
+        echo '<select id="ogm-eqa-connection-level" class="ogm-eqa-connection-level" data-saved="' . esc_attr($own) . '" autocomplete="off">';
+        echo '<option value="0"' . ($own === 0 ? ' selected' : '') . '>' . esc_html('Site setting (' . $site . ')') . '</option>';
+        foreach (self::CONNECTION_LEVELS as $l => $about) {
+            echo '<option value="' . esc_attr($l) . '"' . ($own === $l ? ' selected' : '') . '>' . esc_html($about[0]) . '</option>';
+        }
+        echo '</select></p>';
+        echo '<p class="ogm-eqa-section-status" role="status" aria-live="polite"></p>';
+        // 2.12.1, for screen readers: what to do next, once a level is saved (the body isn't live).
+        echo '<p class="screen-reader-text ogm-eqa-section-done" role="status" aria-live="polite"></p>';
+        echo '<div class="ogm-eqa-section-body">' . $state['html'] . '</div>';
+        echo '</div>';
+    }
+
+    /**
+     * What the Reader connection section shows (2.12.0): ['badge', 'html',
+     * 'text' (for screen readers, when the notes finish), + 2.12.1 'own' (the
+     * post's own level, 0-5, so the menu can follow it) and 'next' (what to
+     * do about a reading that's missing or out of date, or '')], or null when
+     * it's off. The stored reading names the level it was read for; when the post
+     * is meant for another one now, or has changed since, the section says
+     * so and how to have it read again.
+     */
+    private static function connection_state($post_id, $s) {
+        $want = self::connection_level($post_id, $s);
+        if (!$want) return null;
+        $own   = self::own_connection_level($post_id);
+        $name  = self::CONNECTION_LEVELS[$want][0];
+        $rec   = self::restored(get_post_meta((int)$post_id, self::META_NOTES, true));
+        $again = self::keeps_notes($post_id, $s);
+        $button = $again ? '<p class="ogm-eqa-new-notes-row"><button type="button" class="button button-small ogm-eqa-new-notes">Write new notes</button></p>' : '';
+
+        if (!is_array($rec) || !isset($rec['notes'])) {
+            return ['own' => $own, 'next' => '', 'badge' => '', 'text' => '', 'html' => '<p class="description ogm-eqa-empty">Whether this post has the feeling you want, and up to three ways to bring readers closer to it. Comes with Editor’s Notes when you click Check this post.</p>'];
+        }
+        $c = is_array($rec['connection'] ?? null) ? $rec['connection'] : [];
+        $level = (int)($c['level'] ?? 0);
+        $fit   = (string)($c['fit'] ?? '');
+        if (!isset(self::CONNECTION_LEVELS[$level]) || !in_array($fit, self::CONNECTION_FITS, true)) {
+            $next = ($again ? 'Write new notes' : 'Check this post') . ' to have it read for ' . $name . '.';
+            return ['own' => $own, 'next' => $next, 'badge' => '', 'text' => '', 'html' => '<p class="description ogm-eqa-empty">' . esc_html('This post hasn’t been read for this yet. ' . $next) . '</p>' . $button];
+        }
+
+        // 2.12.2: a reading from 2.12.0 or 2.12.1 that says to cool a post at
+        // a level where nothing is too hot any more isn't shown.
+        if ($level >= self::VOICE_LEVEL && $fit === 'hotter') {
+            $next = ($again ? 'Write new notes' : 'Check this post') . ' to have it read for ' . $name . '.';
+            return ['own' => $own, 'next' => $next, 'badge' => '', 'text' => '', 'html' => '<p class="description ogm-eqa-empty">' . esc_html('An older version of Copydesk read this post and suggested toning it down. It no longer does that at this level. ' . $next) . '</p>' . $button];
+        }
+
+        $read   = self::CONNECTION_LEVELS[$level][0];
+        $label  = ['cooler' => 'Cooler than ', 'right' => 'Right for ', 'hotter' => 'Hotter than '][$fit] . $read;
+        $badge  = '<span class="ogm-eqa-badge ogm-eqa-badge-' . ($fit === 'right' ? 'good' : 'tone') . '">' . esc_html($label) . '</span>';
+        $ideas  = array_values(array_filter((array)($c['ideas'] ?? []), function ($i) use ($level) {
+            return is_array($i) && !($level >= self::VOICE_LEVEL && preg_match(self::COOLING_RE, (string)($i['heading'] ?? '')));
+        }));
+        $post   = get_post($post_id);
+        $how    = $again ? 'Write new notes' : 'Check this post';
+        $stale  = $next = '';
+        if ($level !== $want) {
+            $next  = $how . ' to have it read for ' . $name . '.';
+            $stale = 'This was read for ' . $read . '. ' . $next;
+        } elseif ($post && !empty($rec['hash']) && !hash_equals((string)$rec['hash'], self::notes_material($post)['hash'])) {
+            $next  = $how . ' to have it read again.';
+            $stale = 'The post has changed since it was read. ' . $next;
+        }
+
+        $html = $stale !== '' ? '<p class="ogm-eqa-stale">' . esc_html($stale) . '</p>' . $button : '';
+        $html .= self::cut_html((int)($rec['cut'] ?? 0), 'connection');
+        if ((string)($c['summary'] ?? '') !== '') {
+            $html .= '<p class="ogm-eqa-connection-summary">' . esc_html((string)$c['summary']) . '</p>';
+        }
+        $html .= $ideas ? self::render_idea_list($ideas) : '<p class="description ogm-eqa-empty">Nothing to suggest.</p>';
+        $n = count($ideas);
+        return [
+            'own'   => $own,
+            'next'  => $next,
+            'badge' => $badge,
+            'html'  => $html,
+            'text'  => 'Reader connection: ' . lcfirst($label) . ', ' . ($n ? $n . ($n === 1 ? ' suggestion.' : ' suggestions.') : 'nothing to suggest.'),
+        ];
+    }
+
+    /** Reader connection ideas (2.12.0): where, what to do, why, and any sample line to copy. */
+    private static function render_idea_list(array $ideas) {
+        $out   = '<ul class="ogm-eqa-notes ogm-eqa-ideas">';
+        $lines = false;
+        foreach ($ideas as $i) {
+            $para = (int)($i['paragraph'] ?? 0);
+            $line = is_string($i['line'] ?? null) ? trim($i['line']) : '';
+            $where = $para > 0 ? ($line !== '' ? 'After ¶' : '¶') . $para : 'Whole post';
+            $out .= '<li class="ogm-eqa-note ogm-eqa-idea">';
+            $out .= '<div class="ogm-eqa-note-head"><span class="ogm-eqa-note-type">' . esc_html($where) . '</span>'
+                . ($para > 0 && !empty($i['excerpt']) ? ' <span class="ogm-eqa-note-where">' . esc_html(self::quoted_excerpt($i['excerpt'])) . '</span>' : '') . '</div>';
+            $out .= '<div class="ogm-eqa-note-text">' . esc_html((string)($i['heading'] ?? '')) . '</div>';
+            if (!empty($i['why'])) {
+                $out .= '<div class="ogm-eqa-note-why">' . esc_html((string)$i['why']) . '</div>';
+            }
+            if ($line !== '') {
+                $lines = true;
+                $safe  = htmlspecialchars($line, ENT_QUOTES, 'UTF-8', true); // as wording_html(): exactly the checked text
+                $out .= '<div class="ogm-eqa-note-wording"><span class="ogm-eqa-note-wording-label">Sample line</span>'
+                    . '<p class="ogm-eqa-note-wording-text">' . $safe . '</p>'
+                    . '<button type="button" class="button button-small ogm-eqa-copy" data-copy="' . $safe . '" aria-label="Copy sample line">Copy</button></div>';
+            }
+            $out .= '</li>';
+        }
+        $out .= '</ul>';
+        return $lines ? $out . '<p class="description ogm-eqa-foot">AI drafts from the story’s own facts — check them before you publish.</p>' : $out;
     }
 
     /**
@@ -4759,6 +5199,7 @@ WORDING;
             'adds'    => is_array($rec) ? count((array)($rec['add'] ?? [])) : 0,
             'badge'   => '',
             'html'    => self::render_notes_section($post_id),
+            'connection' => self::connection_state($post_id, self::settings()), // 2.12.0; null = off
         ];
     }
 
@@ -4950,6 +5391,9 @@ WORDING;
     private static function cut_html($words, $part) {
         if ((int)$words <= 0) return '';
         $n = number_format_i18n((int)$words);
+        if ($part === 'connection') { // 2.12.0
+            return '<p class="description ogm-eqa-cut">' . esc_html('Only the first ' . $n . ' words were read, so not the ending.') . '</p>';
+        }
         return '<p class="description ogm-eqa-cut">' . esc_html($part === 'notes'
             ? 'These notes cover only the first ' . $n . ' words of the post.'
             : 'Only the first ' . $n . ' words were checked — the rest of this post wasn’t read.') . '</p>';
@@ -5638,6 +6082,33 @@ WORDING;
             self::schedule_job_poll($post_id);
         }
         wp_send_json_success(self::with_cell($post_id, self::box_state($post_id, $s)));
+    }
+
+    /**
+     * AJAX: store the Reader connection level chosen for one post (2.12.0):
+     * 1–5, or 0 for the site setting. Saved at once, not with the post, so
+     * the next check uses it. No AI request, and nothing in the post changes.
+     * The reply is the section's new state.
+     */
+    public static function ajax_connection() {
+        list($post, $s) = self::box_request();
+        $post_id = (int)$post->ID;
+        if (!self::connection_level($post_id, $s)) {
+            wp_send_json_error(['message' => 'Reader connection is off in Copydesk → Settings.'], 400);
+        }
+        $level = isset($_POST['level']) ? sanitize_key(wp_unslash($_POST['level'])) : '';
+        if (!preg_match('/^[0-5]$/D', $level)) {
+            wp_send_json_error(['message' => 'That isn’t one of the levels.'], 400);
+        }
+        if ((int)$level === 0) {
+            delete_post_meta($post_id, self::META_CONNECTION);
+        } else {
+            update_post_meta($post_id, self::META_CONNECTION, (int)$level);
+        }
+        if (self::own_connection_level($post_id) !== (int)$level) {
+            wp_send_json_error(['message' => 'Copydesk couldn’t save this. Please try again.'], 500);
+        }
+        wp_send_json_success(['level' => (int)$level, 'connection' => self::connection_state($post_id, $s)]);
     }
 
     /**

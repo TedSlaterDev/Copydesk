@@ -174,6 +174,10 @@ $rec = cd_call('generate_editor_notes', get_post(9), cd_call('settings'));
 $b = body_of();
 check(!is_wp_error($rec) && ($b['output_config']['effort'] ?? '') === 'medium' && !isset($b['temperature']) && $b['max_tokens'] === 10000, 'notes haiku-5-5 Auto: effort medium, no temperature, a thinking block before the text is skipped', is_wp_error($rec) ? $rec->get_error_message() : json_encode($b['output_config']['effort'] ?? null));
 
+/* 2.12.4: the newest names get the levels their docs accept (`none` is a 400). */
+foreach (['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.3-astra'] as $m) check(levels('openai', $m) === $NO_NONE, "levels: $m, no none", json_encode(levels('openai', $m)));
+foreach (['claude-opus-5-6', 'claude-sonnet-5-6'] as $m) check(levels('anthropic', $m) === $CLAUDE5, "levels: $m, all five", json_encode(levels('anthropic', $m)));
+
 /* ------------------------------------------------------------- saving --- */
 cd_reset();
 function save_effort($p, $model, $effort) {
@@ -198,6 +202,13 @@ check(price('gpt-6-luna') === ['in' => 0.10, 'out' => 0.50] && price('gpt-6-luna
 check(price('gpt-5.6-luna') === ['in' => 0.20, 'out' => 1.20] && price('gpt-5-mini') === ['in' => 0.25, 'out' => 2.00] && price('gpt-5.4-mini') === ['in' => 0.75, 'out' => 4.50], 'price: longest prefix picks the right GPT-5 tier');
 check(price('claude-haiku-5-5') === ['in' => 0.10, 'out' => 0.50] && price('claude-sonnet-5-5') === ['in' => 2.00, 'out' => 10.00] && price('claude-opus-5-5') === ['in' => 4.00, 'out' => 20.00], 'price: Claude 5.5 models');
 check(price('claude-opus-4-7') === ['in' => 5.00, 'out' => 25.00] && price('claude-fable-5-2') === ['in' => 8.00, 'out' => 40.00] && price('claude-fable-5-1') === ['in' => 10.00, 'out' => 50.00], 'price: Opus 4.7, Fable 5.2 vs 5.1');
+// 2.12.4: prices re-read from both providers' price pages on 2026-12-23.
+check(price('gpt-6.3-astra') === ['in' => 8.00, 'out' => 40.00] && price('gpt-6.2-astra') === ['in' => 8.00, 'out' => 40.00] && price('gpt-6-astra') === ['in' => 10.00, 'out' => 50.00], 'price: GPT-6.2 and 6.3 Astra have their own price, not the lower fallback', json_encode([price('gpt-6.3-astra'), price('gpt-6.2-astra')]));
+check(price('gpt-6.2-sol') === ['in' => 2.00, 'out' => 10.00] && price('gpt-6.2-sol-2026-12-01') === ['in' => 2.00, 'out' => 10.00], 'price: GPT-6.2 Sol (+ dated snapshot)', json_encode(price('gpt-6.2-sol')));
+check(price('gpt-5.6-sol') === ['in' => 5.00, 'out' => 30.00], 'price: GPT-5.6 Sol', json_encode(price('gpt-5.6-sol')));
+check(price('claude-opus-5-6') === ['in' => 4.00, 'out' => 20.00] && price('claude-opus-5') === ['in' => 5.00, 'out' => 25.00], 'price: Opus 5.6 has its own price, not Opus 5\'s', json_encode(price('claude-opus-5-6')));
+check(price('claude-sonnet-5-6') === ['in' => 2.00, 'out' => 10.00], 'price: Sonnet 5.6');
+check(cd_call('cost_micros', 'gpt-6.3-astra', 10000, 3000) === 200000, 'cost: gpt-6.3-astra 10k in + 3k out = $0.20, what the budget counts');
 check(price('gpt-5.5-pro') === null && price('gpt-5-pro-2025-10-06') === null, 'price: -pro never inherits the base model price');
 check(cd_call('cost_micros', 'gpt-6-luna', 10000, 3000) === 2500, 'cost: gpt-6-luna 10k in + 3k out = $0.0025');
 

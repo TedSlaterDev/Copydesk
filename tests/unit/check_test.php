@@ -341,18 +341,20 @@ cd_reset();
 OGM_Editorial_QA::admin_menu();
 $slugs = array_map(function ($m) { return $m[0] === 'menu' ? [$m[1][3], $m[1][2]] : [$m[1][4], $m[1][3]]; }, $GLOBALS['cd_menu']);
 check($slugs === [['ogm-editorial-qa-settings', 'manage_options'], ['ogm-editorial-qa-settings', 'manage_options'], ['ogm-editorial-qa-costs', 'manage_options']], 'menu: Settings (top level) and Costs, admins only; no Reports page', json_encode($slugs));
-// 2.7.2: the brand kit's owl as the menu icon — one colour, for WordPress to repaint per colour scheme.
+// 2.12.5: the brand kit's small owl as the menu icon — one colour, for WordPress to repaint per colour scheme.
 $icon = $GLOBALS['cd_menu'][0][1][5];
 $svg  = strpos($icon, 'data:image/svg+xml;base64,') === 0 ? base64_decode(substr($icon, 26), true) : false;
 preg_match_all('/ fill="([^"]*)"/', (string)$svg, $fills);
-check($svg !== false && strpos($svg, '<svg xmlns="http://www.w3.org/2000/svg"') === 0 && array_unique($fills[1]) === ['#a7aaad'] && substr_count($svg, 'fill-rule="evenodd"') === 1 && strpos($svg, 'M54 14 ') !== false && strpos($svg, 'M240 195 ') !== false && strpos($svg, 'M87 163') === false && strpos($svg, '<circle') === false,
-    'menu icon (2.7.2): the owl as a one-colour SVG data URI, the face cut out, no eyebrow or eye highlights', (string)$svg);
+check($svg !== false && strpos($svg, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">') === 0 && array_unique($fills[1]) === ['#a7aaad'] && count($fills[1]) === 3 && substr_count($svg, '<path ') === 3 && strpos($svg, 'M8 10 Q64 34 ') !== false && strpos($svg, 'M43 115L64 91') !== false,
+    'menu icon (2.12.5): the kit\'s small owl as a one-colour SVG data URI — head, eyes, caret', (string)$svg);
 if (!function_exists('add_query_arg')) { function add_query_arg(...$a) { return is_string($a[1] ?? null) ? $a[1] : ''; } }
 ob_start(); cd_call('render_admin_header', 'ogm-editorial-qa-costs'); $hd = ob_get_clean();
-check(preg_match('#<span class="ogm-eqa-mark" aria-hidden="true"><svg viewBox="-6 -6 492 426" width="46" height="40" focusable="false"><path fill="\#244B43" d="M54 14 #', $hd) === 1 && substr_count($hd, 'fill="#D98143"') === 1
-    && preg_match('#<h1 class="ogm-eqa-wordmark"><svg viewBox="0 0 515\.1 100\.8" role="img" aria-label="Copydesk" focusable="false"><g fill="\#244B43" transform="translate\(-3\.2 74\)">(<path d="[^"]+"/>){8}</g></svg></h1>#', $hd) === 1
-    && strpos($hd, 'The AI copy desk for WordPress — by Orchard Grove Media') !== false && strpos($hd, '5b8c3e') === false,
-    'header (2.7.2): the colour owl (hidden from screen readers), the outlined wordmark as the heading, named "Copydesk"; the tagline kept', $hd);
+check(preg_match('#<h1><img src="[^"]*logo\.svg" width="215" height="49" alt="Copydesk" /></h1>#', $hd) === 1 && substr_count($hd, '<img') === 1 && strpos($hd, '<svg') === false
+    && strpos($hd, 'The AI copy desk for WordPress — by Orchard Grove Media') !== false,
+    'header (2.12.5): the kit\'s logo as the heading, named "Copydesk"; the tagline kept', $hd);
+$logo = (string)@file_get_contents(dirname(__DIR__, 2) . '/logo.svg');
+check(strpos($logo, '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 568 130">') === 0 && strpos($logo, '<text') === false && strpos($logo, '<script') === false && strpos($logo, '#206254') !== false,
+    'logo.svg (2.12.5): there, drawn as plain shapes', substr($logo, 0, 120));
 $GLOBALS['pagenow'] = 'admin.php';
 $_GET = ['page' => 'ogm-editorial-qa'];
 $to = null;

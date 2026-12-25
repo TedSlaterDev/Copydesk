@@ -56,6 +56,9 @@ jQuery(function($){
     return $.ajax({ url: OGM_EQA.ajax_url, method: 'POST', dataType: 'json', timeout: timeout || 30000, data: data });
   }
 
+  // 2.12.1: a level's save got no answer, and neither did asking about it.
+  var EQA_LEVEL_UNKNOWN = 'Could not reach the server, so this may not have been saved. Reload the page to see the level this post has.';
+
   // The message a failed request carries, or ''.
   function eqaXhrMessage(xhr){
     var j = xhr && xhr.responseJSON;
@@ -145,15 +148,32 @@ jQuery(function($){
   // button that gets disabled hands focus to <body>)?
   function eqaFocused(el){ try { return !!el && document.activeElement === el; } catch(err){ return false; } }
   function eqaFocusLost(){ try { var a = document.activeElement; return !a || a === document.body; } catch(err){ return false; } }
-  // Which control in a section body has focus, counted among its
-  // focusable controls (-1: none), so a re-render can put focus back (2.6.1).
+  // Which control in a section body has focus, so a re-render can put focus
+  // back (2.6.1): its place among the body's controls, and (2.12.0) among
+  // those of its own kind; null: none.
   var EQA_FOCUSABLE = 'summary, button, a[href]';
   function eqaFocusAt($body){
-    var a, at = -1;
-    try { a = document.activeElement; } catch(err){ return -1; }
-    if(!a || a === document.body){ return -1; }
-    $body.find(EQA_FOCUSABLE).each(function(i){ if(this === a){ at = i; } });
+    var a, at = null, seen = {};
+    try { a = document.activeElement; } catch(err){ return null; }
+    if(!a || a === document.body){ return null; }
+    $body.find(EQA_FOCUSABLE).each(function(i){
+      var kind = String(this.className || '');
+      seen[kind] = (seen[kind] || 0) + 1;
+      if(this === a){ at = { i: i, kind: kind, nth: seen[kind] }; }
+    });
     return at;
+  }
+  // The same control in the new body: the same one of its kind, else the one
+  // in its place — but never Write new notes in place of another control
+  // (2.12.0): a key meant for Copy would start a paid request.
+  function eqaFocusTarget($body, at){
+    var same = null, place = null, n = 0;
+    $body.find(EQA_FOCUSABLE).each(function(i){
+      var kind = String(this.className || '');
+      if(kind === at.kind && ++n === at.nth){ same = this; }
+      if(i === at.i && kind.indexOf('ogm-eqa-new-notes') === -1){ place = this; }
+    });
+    return same || place;
   }
 
   // What a finished part found, for screen readers (the section body isn't a live region).
@@ -166,15 +186,17 @@ jQuery(function($){
       return '';
     }
     if(d.status === 'done'){
+      // 2.12.0: the Reader connection reading comes with the notes.
+      var read = d.connection && d.connection.text ? ' ' + d.connection.text : '';
       var n = parseInt(d.count, 10) || 0, a = parseInt(d.adds, 10) || 0;
       if(a > 0){
         // 2.2.0: paragraphs to add, then any smaller notes.
         var more = n - a;
         return 'Editor’s Notes: ' + a + (a === 1 ? ' paragraph' : ' paragraphs') + ' to add' +
           // 2.5.0: the box folds them under "More suggestions".
-          (more > 0 ? ', ' + more + (more === 1 ? ' more suggestion.' : ' more suggestions.') : '.');
+          (more > 0 ? ', ' + more + (more === 1 ? ' more suggestion.' : ' more suggestions.') : '.') + read;
       }
-      return 'Editor’s Notes: ' + (n ? n + (n === 1 ? ' note.' : ' notes.') : 'no suggestions.');
+      return 'Editor’s Notes: ' + (n ? n + (n === 1 ? ' note.' : ' notes.') : 'no suggestions.') + read;
     }
     if(d.status === 'error'){ return 'Editor’s Notes: the request didn’t finish.'; }
     return '';
@@ -229,12 +251,19 @@ jQuery(function($){
       barHideTimer: null,
       barPct: -1,
       barText: null,
-      barLong: null
+      barLong: null,
+      // 2.12.0: the Reader connection menu
+      levelBusy: false, // a choice is being saved
+      levelNext: null,  // …and the newest one made meanwhile
+      levelCheck: null, // …and the check clicked meanwhile (its options)
+      levelAt: 0,       // 2.12.1: when a choice was last saved here (ms)
+      unread: false     // 2.12.1: the notes request ended in an error
     };
 
     b.section = function(part){ return $box.find('.ogm-eqa-section[data-part="' + part + '"]'); };
     b.say = function(part, msg, isError){
-      if(isError){ b.failed = true; }
+      if(isError && part !== 'connection'){ b.failed = true; } // 2.12.0: saving a level isn't part of a check
+      if(isError && part === 'notes'){ b.unread = true; }
       b.section(part).find('.ogm-eqa-section-status').toggleClass('is-error', !!isError).text(msg || '');
     };
     b.render = function(part, d){
@@ -251,17 +280,34 @@ jQuery(function($){
         var marks = typeof window !== 'undefined' ? window.OGM_EQA_MARKS : null;
         if(part === 'typos' && marks){ try { marks.refresh(); } catch(err){} }
         if(wasOpen){ $body.find('details.ogm-eqa-more').prop('open', true); }
-        if(focusAt >= 0){
-          var el = $body.find(EQA_FOCUSABLE).get(focusAt);
-          try { if(el && typeof el.focus === 'function'){ el.focus(); } } catch(err){}
+        if(focusAt){
+          // 2.12.1: with no such control left, the section's title, so focus
+          // doesn't fall back to the page. Neither scrolls the page: whoever
+          // clicked may be reading further down by now.
+          var el = eqaFocusTarget($body, focusAt) || b.section(part).find('.ogm-eqa-section-title').attr('tabindex', '-1').get(0);
+          try { if(el && typeof el.focus === 'function'){ el.focus({ preventScroll: true }); } } catch(err){}
         }
       }
       // 2.6.0: the status pill sits in the section title.
       if(d && typeof d.badge === 'string'){ b.section(part).find('.ogm-eqa-section-badge').html(d.badge); }
+      // 2.12.0: the Reader connection section shows the notes' reading.
+      if(part === 'notes' && d && d.connection){ b.render('connection', d.connection); }
+      if(part === 'connection'){ b.syncLevel(d); }
+    };
+    // 2.12.1: the level menu follows the post's stored level (d.own), which
+    // another tab may have changed. Not while a choice made here is being
+    // saved or isn't yet, nor just after: a reply already on its way then
+    // may have the level from before.
+    b.syncLevel = function(d){
+      if(!d || d.own === undefined || b.levelBusy || Date.now() - b.levelAt < 5000){ return; }
+      var $m = b.section('connection').find('.ogm-eqa-connection-level');
+      if(!$m.length || String($m.val()) !== String($m.attr('data-saved') || '0')){ return; }
+      $m.val(String(d.own));
+      $m.attr('data-saved', String(d.own));
     };
     // A part finished: show its result and announce what it found.
     b.finish = function(part, d){
-      if(d && d.status === 'error'){ b.failed = true; }
+      if(d && d.status === 'error'){ b.failed = true; if(part === 'notes'){ b.unread = true; } }
       b.render(part, d);
       b.say(part, '');
       b.section(part).find('.ogm-eqa-section-done').text(eqaSummary(part, d));
@@ -278,11 +324,22 @@ jQuery(function($){
       // 2.7.1: with a usual time on the bar's line, the notes don't also
       // guess "up to a minute".
       b.say(part, part === 'notes' && b.usual.notes && b.usual.notes.expect > 0 ? 'Writing notes…' : EQA_WORKING[part]);
+      if(part === 'notes'){
+        b.unread = false;
+        b.section('connection').addClass('is-running');
+        b.section('connection').find('.ogm-eqa-section-done').text('');
+        b.say('connection', 'Comes with Editor’s Notes…');
+      }
     };
     b.end = function(part){
       delete b.running[part];
       delete b.inflight[part];
       b.section(part).removeClass('is-running');
+      if(part === 'notes'){
+        b.section('connection').removeClass('is-running');
+        // 2.12.1: the reason is under Editor's Notes; say so where the reading would be.
+        if(!b.levelBusy){ b.say('connection', b.unread ? 'Not read this time — see Editor’s Notes below.' : ''); }
+      }
       if($.isEmptyObject(b.running)){ b.idle(); }
     };
     b.busy = function(){ b.$btn.prop('disabled', true); b.barStart(); };
@@ -407,10 +464,12 @@ jQuery(function($){
     };
 
     // opts (2.8.0): anyway — check the saved version despite unsaved edits;
-    // notes: 'new' — the notes section's Write new notes.
+    // notes: 'new' — Write new notes; from (2.12.1) — the section it was in.
     b.check = function(opts){
       opts = opts || {};
       if(b.$btn.prop('disabled') || b.starting || !$.isEmptyObject(b.running)){ return; }
+      // 2.12.0: a level still being saved — this check starts once it is.
+      if(b.levelBusy){ b.levelCheck = opts; return; }
       if(!opts.anyway && eqaEditorDirty()){ b.hold(opts); return; }
       var fresh = opts.notes === 'new';
       b.unhold();
@@ -455,14 +514,67 @@ jQuery(function($){
         var j = xhr && xhr.responseJSON;
         if(j && j.data && j.data.limited && fresh){
           // 2.8.0: new notes are limited, a typo re-check may not be — say
-          // so under the notes and leave the button as it was.
-          b.say('notes', j.data.message || '');
+          // so by the button that was clicked (2.12.1: Reader connection has
+          // one too) and leave Check this post as it was.
+          b.say(opts.from === 'connection' ? 'connection' : 'notes', j.data.message || '');
         } else if(j && j.data && j.data.limited){
           b.limit = eqaStamp(j.data);
         } else {
           b.$status.addClass('is-error').text(eqaXhrMessage(xhr) || 'Could not reach the server. Please try again.');
         }
         b.idle();
+      });
+    };
+
+    /* This post's Reader connection level (2.12.0), saved as it's chosen.
+     * One request at a time, so two quick choices (arrow keys on the menu
+     * make one per press) can't be stored in the wrong order: the newest
+     * waits for the one before it. A choice that couldn't be saved goes
+     * back to the stored one. 2.12.1: a request that got no answer may have
+     * been stored all the same, so a free status check asks. */
+    b.setLevel = function($sel){
+      if(b.levelBusy){ b.levelNext = $sel; return; }
+      var level = String($sel.val());
+      b.levelBusy = true;
+      b.say('connection', 'Saving…');
+      b.section('connection').find('.ogm-eqa-section-done').text('');
+      var hint = '';
+      function stored(own, conn){
+        $sel.attr('data-saved', String(own));
+        b.levelAt = Date.now();
+        hint = (conn && conn.next) || '';
+        if(conn){ b.render('connection', conn); }
+      }
+      function done(error){
+        var next = b.levelNext, check = b.levelCheck;
+        b.levelBusy = false; b.levelNext = null;
+        if(next && String(next.val()) !== level){ b.setLevel(next); return; }
+        b.levelCheck = null;
+        if(error){
+          $sel.val(String($sel.attr('data-saved') || '0'));
+          b.say('connection', error, true);
+          return;
+        }
+        b.say('connection', b.running.notes ? 'Saved for the next check.' : 'Saved.');
+        if(check){ b.check(check); return; }
+        // What the section now says to do, for screen readers.
+        if(!b.running.notes){ b.section('connection').find('.ogm-eqa-section-done').text(hint); }
+      }
+      eqaPost({ action: 'ogm_eqa_connection', nonce: OGM_EQA.check_nonce, post_id: b.postId, level: level }).done(function(resp){
+        var d = resp && resp.data;
+        if(!(resp && resp.success && d)){ done((d && d.message) ? d.message : 'Not saved. Please choose it again.'); return; }
+        stored(d.level, d.connection);
+        done('');
+      }).fail(function(xhr){
+        var msg = eqaXhrMessage(xhr);
+        if(msg){ done(msg); return; }
+        eqaPost({ action: 'ogm_eqa_check_status', nonce: OGM_EQA.check_nonce, post_id: b.postId }).done(function(resp){
+          var st = resp && resp.success && resp.data;
+          var conn = st && st.notes && st.notes.connection;
+          if(!conn || conn.own === undefined){ done(EQA_LEVEL_UNKNOWN); return; }
+          stored(conn.own, conn);
+          done(String(conn.own) === level ? '' : 'Could not reach the server, so this wasn’t saved. Please choose it again.');
+        }).fail(function(){ done(EQA_LEVEL_UNKNOWN); });
       });
     };
 
@@ -592,7 +704,13 @@ jQuery(function($){
   $(document).on('click', '.ogm-eqa-new-notes', function(e){
     e.preventDefault();
     var b = $(this).closest('.ogm-eqa-box').data('eqa');
-    if(b){ b.check({ notes: 'new' }); }
+    if(b){ b.check({ notes: 'new', from: $(this).closest('.ogm-eqa-section').data('part') }); }
+  });
+
+  // 2.12.0: this post's own Reader connection level.
+  $(document).on('change', '.ogm-eqa-connection-level', function(){
+    var b = $(this).closest('.ogm-eqa-box').data('eqa');
+    if(b){ b.setLevel($(this)); }
   });
 
   /* ---- The Posts list: Check a post never checked (2.10.0) ----
@@ -786,8 +904,10 @@ jQuery(function($){
     var label = $btn.data('eqa-label');
     if(!label){ label = $btn.attr('aria-label') || 'Copy suggested wording'; $btn.data('eqa-label', label); }
     var b = $btn.closest('.ogm-eqa-box').data('eqa');
-    // The notes section's status line, unless a new check is writing notes.
-    function say(msg){ if(b && !b.running.notes){ b.say('notes', msg); } }
+    // Its section's status line (2.12.0: Reader connection's own), unless a
+    // new check is writing notes.
+    var part = $btn.closest('.ogm-eqa-section').data('part') === 'connection' ? 'connection' : 'notes';
+    function say(msg){ if(b && !b.running.notes){ b.say(part, msg); } }
     if(!text){ return; }
     eqaCopy(text, function(){
       try { $btn.trigger('focus'); } catch(err){}
@@ -914,6 +1034,15 @@ jQuery(function($){
   }
   $(document).on('change', '#ogm-eqa-provider', eqaSyncProvider);
   eqaSyncProvider();
+
+  /* ---- Settings: the Reader connection slider's level, in words (2.12.0) ---- */
+  $(document).on('input change', '#ogm-eqa-connection', function(){
+    var $r = $(this), l = ($r.data('levels') || {})[$r.val()];
+    if(!l){ return; }
+    $r.attr('aria-valuetext', l.name);
+    $r.closest('td').find('.ogm-eqa-connection-name').text(l.name);
+    $('#ogm-eqa-connection-about').text(l.about);
+  });
 
   /* ---- Settings: reset the typo & grammar instructions to the default ---- */
   $(document).on('click', '.ogm-eqa-reset-instructions', function(e){

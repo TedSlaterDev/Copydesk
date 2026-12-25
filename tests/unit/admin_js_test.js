@@ -327,6 +327,168 @@ const WORKING_N = 'Writing notes… this can take up to a minute.';
   await e.click();
   check(e.say('notes') === 'There isn’t enough here to review yet.' && !e.page.secs.notes.statusEl.hasClass('is-error') && e.posts().length === 2, 'short post: the reason under Notes, no notes request');
 
+  /* ===================================== 2.12.0: Reader connection === */
+  {
+    const READ = { badge: '<span class="ogm-eqa-badge ogm-eqa-badge-tone">Cooler than Heartfelt</span>', html: '<p>Why</p>', text: 'Reader connection: cooler than Heartfelt, 2 suggestions.' };
+    const NOTES_C = { done: { success: true, data: { status: 'done', count: 3, html: '<ul class="ogm-eqa-notes"></ul>', connection: READ } } };
+    const PARTS = { parts: ['typos', 'connection', 'notes'] };
+    // The menu, as a <select> with a value; one per box.
+    const menu = (env, saved) => {
+      const m = new El('ogm-eqa-connection-level', { 'data-saved': saved || '0' });
+      m.value = saved || '0'; m.parent = env.page.secs.connection;
+      env.page.secs.connection.map['.ogm-eqa-connection-level'] = m;
+      m.val = function (v) { if (v === undefined) return this.value; this.value = v; return this; };
+      env.choose = async (v) => { m.value = v; env.handlers['change .ogm-eqa-connection-level'].call(m); await new Promise((r) => setImmediate(r)); };
+      return m;
+    };
+    const SAVED = (level, conn) => ({ done: { success: true, data: { level, connection: conn || { badge: '', html: '<p>level ' + level + '</p>', text: '' } } } });
+
+    // It fills in from the notes' reply, and sends nothing of its own.
+    let c = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [{ hold: true }] }, PARTS);
+    await c.click();
+    check(c.say('connection') === 'Comes with Editor’s Notes…' && c.page.secs.connection.hasClass('is-running'), '2.12.0: while the notes are written, the section says it comes with them', c.say('connection'));
+    await c.release('ogm_eqa_check_notes', NOTES_C);
+    check(c.badge('connection') === READ.badge && c.body('connection') === READ.html && c.say('connection') === '' && !c.page.secs.connection.hasClass('is-running'), '2.12.0: the notes\' reply fills it in');
+    check(c.page.secs.notes.doneEl.text() === 'Editor’s Notes: 3 notes. Reader connection: cooler than Heartfelt, 2 suggestions.', '2.12.0: read aloud once, with the notes', c.page.secs.notes.doneEl.text());
+    check(c.posts().length === 3, '2.12.0: no request of its own', c.posts());
+
+    // The notes request fails: the old reading stays, the section stops waiting.
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ done: { success: false, data: { message: 'Nope.' } } }] }, PARTS);
+    await c.click();
+    check(c.say('connection') === 'Not read this time — see Editor’s Notes below.' && !c.page.secs.connection.hasClass('is-running') && c.say('notes') === 'Nope.', '2.12.1: a failed notes request says so where the reading would be', c.say('connection'));
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' }), START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ done: { success: true, data: { status: 'error', html: '<p>bad</p>' } } }, NOTES_C] }, PARTS);
+    await c.click();
+    check(c.say('connection') === 'Not read this time — see Editor’s Notes below.', '2.12.1: …and when the AI returned an error', c.say('connection'));
+    await c.click();
+    check(c.say('connection') === '' && c.badge('connection') === READ.badge, '2.12.1: …and the next check that works clears it', c.say('connection'));
+
+    // Write new notes refused by the limit: said by the button that was clicked.
+    for (const [part, other] of [['connection', 'notes'], ['notes', 'connection']]) {
+      c = makeEnv({ ogm_eqa_check: [{ xhr: { status: 429, responseJSON: { data: { limited: true, message: 'Checked 3 times.' } } } }] }, PARTS);
+      const nb = new El('ogm-eqa-new-notes'); nb.parent = c.page.secs[part];
+      c.handlers['click .ogm-eqa-new-notes'].call(nb, { preventDefault() {} });
+      await c.run(2);
+      check(c.calls[0].notes === 'new' && c.say(part) === 'Checked 3 times.' && c.say(other) === '', '2.12.1: the limit\'s refusal shows in ' + part + ', where the button is', [c.say(part), c.say(other)]);
+    }
+
+    // Off in Settings: no section, and the notes' reply has none.
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES_C] });
+    await c.click();
+    check(c.body('notes').indexOf('ogm-eqa-notes') !== -1 && c.page.btn.prop('disabled') === false, '2.12.0: a box without the section is fine');
+
+    // The menu saves as it's changed.
+    c = makeEnv({ ogm_eqa_connection: [{ hold: true }] }, PARTS);
+    let m = menu(c);
+    await c.choose('2');
+    check(c.calls[0].action === 'ogm_eqa_connection' && c.calls[0].level === '2' && c.calls[0].post_id === 42 && c.calls[0].nonce === 'cn' && c.say('connection') === 'Saving…', 'menu: saved at once, and says so', c.calls[0]);
+    await c.release('ogm_eqa_connection', SAVED(2));
+    check(c.say('connection') === 'Saved.' && c.body('connection') === '<p>level 2</p>' && m.attr('data-saved') === '2' && c.posts().length === 1, 'menu: saved, the section redrawn for the new level');
+
+    // Quick choices (arrow keys): one request at a time, the newest last, the ones between skipped.
+    c = makeEnv({ ogm_eqa_connection: [{ hold: true }, { hold: true }] }, PARTS);
+    m = menu(c);
+    await c.choose('1'); await c.choose('2'); await c.choose('3');
+    check(c.posts().length === 1, 'menu: the second choice waits for the first to be saved', c.posts());
+    await c.release('ogm_eqa_connection', SAVED(1));
+    check(c.calls.length === 2 && c.calls[1].level === '3' && c.say('connection') === 'Saving…', 'menu: then the newest is saved', c.calls.map((x) => x.level));
+    await c.release('ogm_eqa_connection', SAVED(3));
+    check(c.say('connection') === 'Saved.' && c.calls.length === 2 && m.attr('data-saved') === '3', 'menu: ends on the last choice');
+    // …and back to the one being saved: nothing more to send.
+    c = makeEnv({ ogm_eqa_connection: [{ hold: true }] }, PARTS);
+    m = menu(c);
+    await c.choose('1'); await c.choose('2'); await c.choose('1');
+    await c.release('ogm_eqa_connection', SAVED(1));
+    check(c.calls.length === 1 && c.say('connection') === 'Saved.', 'menu: changed away and back while saving — one request');
+
+    // A check clicked while it saves starts once it's saved.
+    c = makeEnv({ ogm_eqa_connection: [{ hold: true }], ogm_eqa_check: [START({ typos: 'run', notes: 'run' })], ogm_eqa_check_typos: [TYPOS], ogm_eqa_check_notes: [NOTES_C] }, PARTS);
+    menu(c);
+    await c.choose('5'); await c.click();
+    check(JSON.stringify(c.posts()) === '["ogm_eqa_connection"]', 'menu + Check this post: the check waits', c.posts());
+    await c.release('ogm_eqa_connection', SAVED(5));
+    await c.run(10);
+    check(JSON.stringify(c.posts()) === '["ogm_eqa_connection","ogm_eqa_check","ogm_eqa_check_typos","ogm_eqa_check_notes"]', 'menu + Check this post: …and starts by itself', c.posts());
+
+    // Not saved: back to the stored choice, and the check that waited isn't started for the wrong level.
+    for (const [bad, want] of [[{ xhr: { status: 500, responseJSON: { data: { message: 'Copydesk couldn’t save this. Please try again.' } } } }, 'Copydesk couldn’t save this. Please try again.'],
+      [{ xhr: { status: 0 } }, 'Could not reach the server, so this may not have been saved. Reload the page to see the level this post has.'], [{ done: { success: false, data: {} } }, 'Not saved. Please choose it again.']]) {
+      c = makeEnv({ ogm_eqa_connection: [{ hold: true }] }, PARTS);
+      m = menu(c, '3');
+      await c.choose('5'); await c.click();
+      await c.release('ogm_eqa_connection', bad);
+      check(m.val() === '3' && c.say('connection') === want && c.page.secs.connection.statusEl.hasClass('is-error') && !c.posts().includes('ogm_eqa_check'), 'menu, not saved: the menu goes back to the stored level, says why, no check started', [m.val(), c.say('connection')]);
+    }
+
+    // 2.12.1: no answer to the save — a free status check says which level is stored.
+    const ST = (own) => ({ done: { success: true, data: { pending: false, notes: { connection: { own, badge: '', html: '<p>stored ' + own + '</p>', text: '', next: '' } } } } });
+    c = makeEnv({ ogm_eqa_connection: [{ xhr: { status: 504 } }], ogm_eqa_check_status: [ST(5)] }, PARTS);
+    m = menu(c, '3');
+    await c.choose('5');
+    check(m.val() === '5' && m.attr('data-saved') === '5' && c.say('connection') === 'Saved.' && c.body('connection') === '<p>stored 5</p>', '2.12.1: no answer, but it was stored: saved after all', [m.val(), c.say('connection')]);
+    c = makeEnv({ ogm_eqa_connection: [{ hold: true }], ogm_eqa_check_status: [ST(3)] }, PARTS);
+    m = menu(c, '3');
+    await c.choose('5'); await c.click();
+    await c.release('ogm_eqa_connection', { xhr: { status: 0 }, textStatus: 'timeout' });
+    check(m.val() === '3' && c.say('connection') === 'Could not reach the server, so this wasn’t saved. Please choose it again.' && !c.posts().includes('ogm_eqa_check'), '2.12.1: no answer, and it wasn\'t stored: back to the stored level', [m.val(), c.say('connection')]);
+
+    // 2.12.1: the menu follows the stored level (another tab changed it).
+    const WITH = (own) => ({ done: { success: true, data: { status: 'done', count: 3, html: '<ul></ul>', connection: Object.assign({ own, next: '' }, READ) } } });
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [WITH(5)] }, PARTS);
+    m = menu(c);
+    await c.click();
+    check(m.val() === '5' && m.attr('data-saved') === '5', '2.12.1: a reply with another stored level moves the menu to it', m.val());
+    // …but a reply already on its way when a level is saved here doesn't undo it.
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ hold: true }], ogm_eqa_connection: [SAVED(2)] }, PARTS);
+    m = menu(c);
+    await c.click(); await c.choose('2');
+    await c.release('ogm_eqa_check_notes', WITH(0));
+    check(m.val() === '2' && m.attr('data-saved') === '2', '2.12.1: …a choice just saved here stays', m.val());
+
+    // …and a choice made here but not saved yet isn't overwritten.
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ hold: true }] }, PARTS);
+    m = menu(c);
+    await c.click(); m.value = '1';
+    await c.release('ogm_eqa_check_notes', WITH(5));
+    check(m.val() === '1' && m.attr('data-saved') === '0', '2.12.1: …nor does it replace a choice not saved yet', m.val());
+
+    // 2.12.1: what to do next is said after "Saved."
+    c = makeEnv({ ogm_eqa_connection: [SAVED(2, { own: 2, badge: '', html: '<p>x</p>', text: '', next: 'Write new notes to have it read for Restrained.' })] }, PARTS);
+    menu(c);
+    await c.choose('2');
+    check(c.say('connection') === 'Saved.' && c.page.secs.connection.doneEl.text() === 'Write new notes to have it read for Restrained.', '2.12.1: the next step is read aloud after a save', c.page.secs.connection.doneEl.text());
+
+    // Changed while the notes are being written: for the next check.
+    c = makeEnv({ ogm_eqa_check: [START({ typos: 'reuse', notes: 'run' })], ogm_eqa_check_notes: [{ hold: true }], ogm_eqa_connection: [SAVED(1)] }, PARTS);
+    menu(c);
+    await c.click(); await c.choose('1');
+    check(c.say('connection') === 'Saved for the next check.', 'menu, mid-check: says it\'s for the next one', c.say('connection'));
+
+    // Focus on Copy when the section redraws with Write new notes above it: Copy keeps it.
+    c = makeEnv({ ogm_eqa_connection: [SAVED(2), SAVED(2)] }, PARTS);
+    menu(c);
+    const btn = (cls) => { const b = new El(cls); b.className = cls; b.focused = 0; b.focus = function () { this.focused++; DOC.activeElement = this; }; return b; };
+    const old = btn('button ogm-eqa-copy'), redo = btn('button ogm-eqa-new-notes'), copy = btn('button ogm-eqa-copy');
+    const cb = c.page.secs.connection.bodyEl, setHtml = cb.html.bind(cb);
+    let next = [redo, copy];
+    const title = btn('ogm-eqa-section-title'); c.page.secs.connection.map['.ogm-eqa-section-title'] = new Coll([title]);
+    cb.map['summary, button, a[href]'] = new Coll([old]);
+    cb.html = function (v) { if (v !== undefined) this.map['summary, button, a[href]'] = new Coll(next); return setHtml(v); };
+    DOC.activeElement = old;
+    await c.choose('2');
+    check(copy.focused === 1 && redo.focused === 0, 'redraw: focus goes back to the same kind of control, not the one now in its place', [copy.focused, redo.focused]);
+    cb.map['summary, button, a[href]'] = new Coll([old]); DOC.activeElement = old; next = [redo];
+    await c.choose('0');
+    check(redo.focused === 0, 'redraw: with Copy gone, focus never lands on Write new notes');
+    check(title.focused === 1 && title.attrs.tabindex === '-1', '2.12.1: redraw: …it goes to the section\'s title, not the page', title.focused);
+
+    // Copy on a sample line reports in its own section.
+    c = makeEnv({}, PARTS, undefined, { navigator: { clipboard: { writeText: () => Promise.resolve() } } });
+    const w = makeWording(c.page, 'Ray may drive over anyway.');
+    w.note.parent = c.page.secs.connection; w.btn.attrs['data-copy'] = 'Ray may drive over anyway.';
+    await c.copy(w);
+    check(c.say('connection') === 'Copied. Edit it and check every fact before you publish.' && c.say('notes') === '', 'copy: a sample line says so in Reader connection', [c.say('connection'), c.say('notes')]);
+  }
+
   /* ====================================================== refusals === */
   e = makeEnv({ ogm_eqa_check: [{ done: { success: false, data: { message: 'Copydesk doesn’t check password-protected posts.' } } }] });
   await e.click();
