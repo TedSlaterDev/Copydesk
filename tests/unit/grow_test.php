@@ -43,7 +43,7 @@ function draft($wording, $para = 1) {
 const ONE = 'Downtown parking has been free since the council removed the old meters along Main Street. The plan approved Tuesday brings paid parking back to the whole business district for the first time in years.';
 const TWO = "The council first debated paid parking in 1998, when 40 meters lined Main Street. That plan failed by a single vote.\n\nThe issue sat untouched for years until the city's budget shortfall revived it this spring, and the $4.5 million plan followed.";
 
-check(OGM_EQA_VERSION === '2.12.5', 'version 2.12.5');
+check(OGM_EQA_VERSION === '2.13.2', 'version 2.13.2');
 
 /* ------------------------------------------------------- prompt + schema */
 cd_reset(); settings_on();

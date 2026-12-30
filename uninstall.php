@@ -52,6 +52,12 @@ function ogm_eqa_uninstall_site() {
         '_ogm_eqa_typos_failed',  // recent checks whose part failed, per part (2.8.0)
         '_ogm_eqa_notes_failed',
         '_ogm_eqa_connection',    // a post's own Reader connection level (2.12.0)
+        '_ogm_eqa_videos',        // video suggestions (2.13.0): the last search's result,
+        '_ogm_eqa_videos_job',    // one still running, and what keeps its limit
+        '_ogm_eqa_videos_run',
+        '_ogm_eqa_videos_failed',
+        '_ogm_eqa_videos_error',
+        '_ogm_eqa_video_searches',
     ];
     foreach ($ogm_eqa_meta_keys as $ogm_eqa_key) {
         delete_post_meta_by_key($ogm_eqa_key);
@@ -59,13 +65,13 @@ function ogm_eqa_uninstall_site() {
 
     // Short-lived transients: the ledger-upgrade retry marker and (2.9.0) its
     // moving-the-old-records lock, the per-post part
-    // locks (typos_lock_ / notes_lock_; rescan_lock_ before 2.0), the
+    // locks (typos_lock_ / notes_lock_ / videos_lock_; rescan_lock_ before 2.0), the
     // background-job finish locks and "being finished" marks (2.7.3), the
     // "this model can't run in the background" markers and the "job seen
     // running" times (2.6.2) (all gone within a day; swept for tidiness).
     delete_transient('ogm_eqa_db_retry');
     delete_transient('ogm_eqa_db_migrating');
-    foreach (['typos_lock_', 'notes_lock_', 'rescan_lock_', 'fin_', 'typos_finishing_', 'notes_finishing_', 'no_bg_', 'run_'] as $ogm_eqa_prefix) {
+    foreach (['typos_lock_', 'notes_lock_', 'videos_lock_', 'rescan_lock_', 'fin_', 'typos_finishing_', 'notes_finishing_', 'videos_finishing_', 'no_bg_', 'run_'] as $ogm_eqa_prefix) {
         $wpdb->query($wpdb->prepare(
             "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s",
             $wpdb->esc_like('_transient_ogm_eqa_' . $ogm_eqa_prefix) . '%',

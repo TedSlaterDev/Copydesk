@@ -33,7 +33,7 @@ setup();
 $box = box();
 check(preg_match('#<p class="ogm-eqa-actions"><button[^>]*>Check this post</button><span class="description ogm-eqa-hint">Checks the last <strong>saved</strong> version\.</span></p>#', $box) === 1, 'hint: beside the button, in the same row', $box);
 // 2.7.1: a progress bar under the row, in place of the spinner.
-check(strpos($box, 'spinner') === false && preg_match('#</p><div class="ogm-eqa-progress" hidden><div class="ogm-eqa-progress-track" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="ogm-eqa-progress-fill"></div></div><p class="ogm-eqa-progress-note"></p></div><p class="ogm-eqa-status"#', $box) === 1, 'progress (2.7.1): a hidden, labelled bar right under the button row; no spinner', $box);
+check(strpos(preg_replace('#<p class="ogm-eqa-videos-row">.*?</p>#s', '', $box), 'spinner') === false && preg_match('#</p><div class="ogm-eqa-progress" hidden><div class="ogm-eqa-progress-track" role="progressbar" aria-label="Check progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="ogm-eqa-progress-fill"></div></div><p class="ogm-eqa-progress-note"></p></div><p class="ogm-eqa-status"#', $box) === 1, 'progress (2.7.1): a hidden, labelled bar right under the button row; no spinner', $box);
 check(substr_count($box, 'ogm-eqa-hint') === 1 && strpos($box, 'version of the post') === false, 'hint: once, the shorter wording');
 
 /* ------------------------------------------------------- the status pill */

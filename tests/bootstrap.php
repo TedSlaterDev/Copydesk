@@ -140,7 +140,7 @@ function cd_ajax($method, array $post) {
 // ------------------------------------------------------------ post + meta ---
 class WP_Post {
     public $ID; public $post_title = ''; public $post_content = ''; public $post_type = 'post';
-    public $post_password = ''; public $post_status = 'draft'; public $post_author = 0;
+    public $post_password = ''; public $post_status = 'draft'; public $post_author = 0; public $post_date_gmt = '';
     public function __construct(array $a) { foreach ($a as $k => $v) $this->$k = $v; }
 }
 function cd_add_post(array $a) { $p = new WP_Post($a); $GLOBALS['cd_posts'][$p->ID] = $p; return $p; }

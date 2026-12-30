@@ -262,7 +262,7 @@ jQuery(function($){
 
     b.section = function(part){ return $box.find('.ogm-eqa-section[data-part="' + part + '"]'); };
     b.say = function(part, msg, isError){
-      if(isError && part !== 'connection'){ b.failed = true; } // 2.12.0: saving a level isn't part of a check
+      if(isError && part !== 'connection' && part !== 'videos'){ b.failed = true; } // 2.12.0: saving a level isn't part of a check; 2.13.0: nor are videos
       if(isError && part === 'notes'){ b.unread = true; }
       b.section(part).find('.ogm-eqa-section-status').toggleClass('is-error', !!isError).text(msg || '');
     };
@@ -413,6 +413,7 @@ jQuery(function($){
         var st = resp && resp.success && resp.data;
         if(!st){ return; }
         b.showBlanks(st.blanks);
+        if(b.videos){ b.videos.afterSave(st.videos); }
         if(b.starting || !$.isEmptyObject(b.running) || st.pending){ return; }
         $.each(['typos', 'notes'], function(i, part){
           if(st[part] && b.section(part).length){ b.render(part, st[part]); b.say(part, ''); }
@@ -477,7 +478,9 @@ jQuery(function($){
       b.starting = true;
       b.since = {}; b.ran = false; b.failed = false;
       b.busy();
-      $box.find('.ogm-eqa-section-status').removeClass('is-error').text('');
+      $box.find('.ogm-eqa-section-status').each(function(){
+        if($(this).closest('.ogm-eqa-section').data('part') !== 'videos'){ $(this).removeClass('is-error').text(''); }
+      });
       b.$status.removeClass('is-error').text('');
 
       var data = { action: 'ogm_eqa_check', nonce: OGM_EQA.check_nonce, post_id: b.postId };
@@ -671,14 +674,147 @@ jQuery(function($){
     return b;
   }
 
+  /* ---- Videos (2.13.0) ----
+   * Find videos is a request of its own, never part of a check: a start
+   * (ogm_eqa_find_videos: may it run, and count it), then the search
+   * (ogm_eqa_check_videos), then status checks while OpenAI works on it in
+   * the background or a proxy gave up waiting. It has its own limit, and a
+   * check can run at the same time. */
+  var EQA_VIDEOS_WORKING = 'Searching, then checking what turns up… this can take a minute or two. You can keep writing.';
+  var EQA_VIDEOS_UNSAVED = 'This post has edits that aren’t saved. Save it first, so Copydesk searches for the story as it is now.';
+
+  function eqaVideos($box, b){
+    var $sec = b.section('videos');
+    if(!$sec.length){ return null; }
+    var v = {
+      $btn: $sec.find('.ogm-eqa-find-videos'),
+      $spin: $sec.find('.spinner'),
+      $anyway: $sec.find('.ogm-eqa-videos-anyway-row'),
+      $limit: $sec.find('.ogm-eqa-videos-limit'),
+      busy: false, tries: 0, grace: 0, limitTimer: null, hadFocus: false, held: false
+    };
+
+    v.start = function(hadFocus){
+      v.busy = true;
+      v.hadFocus = !!hadFocus;
+      v.$btn.prop('disabled', true);
+      v.$spin.addClass('is-active');
+      $sec.addClass('is-running');
+      $sec.find('.ogm-eqa-section-done').text('');
+      b.say('videos', EQA_VIDEOS_WORKING);
+    };
+    // Over: say why if it failed, else show what came (d: the section's
+    // state). lim: a limit that came by itself.
+    v.stop = function(d, error, lim){
+      v.busy = false;
+      v.$spin.removeClass('is-active');
+      $sec.removeClass('is-running');
+      if(d){ b.render('videos', d); $sec.find('.ogm-eqa-section-done').text(d.text || ''); }
+      b.say('videos', error || '', !!error);
+      v.applyLimit(d ? eqaStamp(d.limit) : lim);
+      if(v.hadFocus && eqaFocusLost()){
+        try { (v.$btn.prop('disabled') ? v.$limit : v.$btn).get(0).focus({ preventScroll: true }); } catch(err){}
+      }
+      v.hadFocus = false;
+    };
+    // At the limit: off until the retry time, saying so on a line of its own,
+    // which Copy link's message can't replace (2.13.1).
+    v.applyLimit = function(lim){
+      if(v.limitTimer){ clearTimeout(v.limitTimer); v.limitTimer = null; }
+      var limited = !!(lim && lim.limited);
+      v.$btn.prop('disabled', limited || v.busy);
+      if(limited && lim.message){ v.$limit.text(lim.message); }
+      v.$limit.prop('hidden', !limited);
+      if(!limited){ return; }
+      v.limitTimer = setTimeout(function(){
+        var had = eqaFocused(v.$limit.get(0));
+        v.applyLimit(null);
+        if(had && !v.busy){ try { v.$btn.get(0).focus({ preventScroll: true }); } catch(err){} }
+      }, Math.max(1000, (lim.retry_in || 1) * 1000));
+    };
+    v.hold = function(on){ v.held = on; v.$anyway.prop('hidden', !on); };
+
+    v.find = function(anyway){
+      if(v.busy || v.$btn.prop('disabled')){ return; }
+      if(!anyway && eqaEditorDirty()){ v.hold(true); b.say('videos', EQA_VIDEOS_UNSAVED); return; }
+      // Read before the row with the pressed button goes (2.13.1).
+      var had = eqaFocused(v.$btn.get(0)) || eqaFocused(v.$anyway.find('.ogm-eqa-videos-anyway').get(0));
+      v.hold(false);
+      v.start(had);
+      eqaPost({ action: 'ogm_eqa_find_videos', nonce: OGM_EQA.check_nonce, post_id: b.postId }).done(function(resp){
+        var d = resp && resp.data;
+        if(!(resp && resp.success && d)){ v.stop(null, (d && d.message) ? d.message : 'Something went wrong. Please try again.'); return; }
+        if(!d.check_id){ v.watch(); return; } // a search someone else started: wait for that one
+        v.run(d.check_id);
+      }).fail(function(xhr){
+        var j = xhr && xhr.responseJSON;
+        if(j && j.data && j.data.limited){ v.stop(null, '', j.data); return; }
+        v.stop(null, eqaXhrMessage(xhr) || 'Could not reach the server. Please try again.');
+      });
+    };
+    v.run = function(checkId){
+      var t0 = Date.now();
+      eqaPost({ action: 'ogm_eqa_check_videos', nonce: OGM_EQA.check_nonce, post_id: b.postId, check_id: checkId }, 210000).done(function(resp){
+        var d = resp && resp.data;
+        if(!(resp && resp.success && d)){ v.stop(null, (d && d.message) ? d.message : 'Something went wrong. Please try again.'); return; }
+        if(d.pending){ v.watch(); return; }
+        v.stop(d);
+      }).fail(function(xhr, textStatus){
+        // Someone else clicked in the same moment, and theirs is the one that
+        // runs (2.13.1): wait for it. It may not have begun yet.
+        if(xhr && xhr.status === 409){ v.watch(1); return; }
+        var msg = eqaXhrMessage(xhr);
+        if(msg){ v.stop(null, msg); return; }
+        if(xhr && xhr.status === 502){
+          $.post(OGM_EQA.ajax_url, { action: 'ogm_eqa_release_lock', kind: 'videos', nonce: OGM_EQA.check_nonce, post_id: b.postId, check_id: checkId });
+          v.stop(null, eqaKilledMessage('videos', t0));
+          return;
+        }
+        if(textStatus === 'timeout' || (xhr && $.inArray(xhr.status, [0, 503, 504, 524]) !== -1)){ v.watch(); return; }
+        v.stop(null, 'Could not reach the server. Please try again.');
+      });
+    };
+    v.watch = function(grace){ v.grace = grace || 0; v.tries = EQA_POLL_TRIES; setTimeout(v.poll, EQA_POLL_MS); };
+    v.again = function(){
+      if(--v.tries <= 0){ v.stop(null, 'Still working — reload the page in a minute to see the result.'); return; }
+      setTimeout(v.poll, EQA_POLL_MS);
+    };
+    v.poll = function(){
+      eqaPost({ action: 'ogm_eqa_check_status', nonce: OGM_EQA.check_nonce, post_id: b.postId, part: 'videos' }, 60000).done(function(resp){
+        var st = resp && resp.success && resp.data && resp.data.videos;
+        if(!st){ v.stop(null, (resp && resp.data && resp.data.message) ? resp.data.message : 'Something went wrong. Please try again.'); return; }
+        if(st.pending){ v.grace = 0; v.again(); return; }
+        if(v.grace-- > 0){ v.again(); return; }
+        v.stop(st);
+      }).fail(function(xhr){
+        var msg = eqaXhrMessage(xhr);
+        if(msg){ v.stop(null, msg); return; }
+        v.again(); // a failed status check is simply repeated
+      });
+    };
+    // After a save: a search it made out of date says so.
+    v.afterSave = function(d){
+      if(v.held){ v.hold(false); b.say('videos', ''); }
+      if(d && !v.busy && !d.pending){ b.render('videos', d); }
+    };
+
+    var retry = parseInt(v.$btn.attr('data-retry-in'), 10);
+    if(retry > 0){ v.applyLimit({ limited: true, retry_in: retry }); }
+    if($sec.attr('data-pending')){ v.start(); v.tries = EQA_POLL_TRIES; v.poll(); } // e.g. a reload mid-search
+    return v;
+  }
+
   $('.ogm-eqa-box').each(function(){
     var $box = $(this), b = eqaBox($box);
     $box.data('eqa', b);
+    b.videos = eqaVideos($box, b);
     var retry = parseInt(b.$btn.attr('data-retry-in'), 10);
     if(retry > 0){ b.limit = eqaStamp({ limited: true, retry_in: retry, message: b.$limit.text() }); }
     // A part was still running when the page loaded (e.g. a reload mid-check):
     // watch for its result.
-    $box.find('.ogm-eqa-section[data-pending="1"]').each(function(){ b.begin($(this).data('part'), $(this).attr('data-since')); });
+    $box.find('.ogm-eqa-section[data-pending="1"]').each(function(){
+      if($(this).data('part') !== 'videos'){ b.begin($(this).data('part'), $(this).attr('data-since')); }
+    });
     if(!$.isEmptyObject(b.running)){
       b.busy();
       b.pollTries = EQA_POLL_TRIES;
@@ -705,6 +841,28 @@ jQuery(function($){
     e.preventDefault();
     var b = $(this).closest('.ogm-eqa-box').data('eqa');
     if(b){ b.check({ notes: 'new', from: $(this).closest('.ogm-eqa-section').data('part') }); }
+  });
+
+  // 2.13.0: videos.
+  $(document).on('click', '.ogm-eqa-find-videos, .ogm-eqa-videos-anyway', function(e){
+    e.preventDefault();
+    var b = $(this).closest('.ogm-eqa-box').data('eqa');
+    if(b && b.videos){ b.videos.find($(this).hasClass('ogm-eqa-videos-anyway')); }
+  });
+  $(document).on('click', '.ogm-eqa-copy-link', function(e){
+    e.preventDefault();
+    var $btn = $(this), link = $btn.attr('data-link') || '', after = parseInt($btn.attr('data-after'), 10) || 0;
+    var b = $btn.closest('.ogm-eqa-box').data('eqa');
+    function say(msg){ if(b){ b.say('videos', msg + (b.videos && b.videos.busy ? ' Still searching…' : '')); } }
+    if(!link){ return; }
+    eqaCopy(link, function(){
+      try { $btn.trigger('focus'); } catch(err){}
+      var $label = $btn.find('.ogm-eqa-copy-label'), t = $btn.data('eqa-timer');
+      if(t){ clearTimeout(t); }
+      $label.text('Copied');
+      $btn.data('eqa-timer', setTimeout(function(){ $btn.data('eqa-timer', 0); $label.text('Copy link'); }, 2000));
+      say('Link copied. Paste it on a line of its own' + (after ? ' after paragraph ' + after : '') + ', and WordPress shows the video there.');
+    }, function(){ say('Couldn’t copy it. The link is ' + link); });
   });
 
   // 2.12.0: this post's own Reader connection level.

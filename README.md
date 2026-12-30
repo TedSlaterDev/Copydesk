@@ -5,11 +5,11 @@
 **Requires at least:** 6.0
 **Tested up to:** 7.1
 **Requires PHP:** 8.0
-**Stable tag:** 2.12.5
+**Stable tag:** 2.13.2
 **License:** GPL-2.0-or-later
 **License URI:** https://www.gnu.org/licenses/gpl-2.0.html
 
-**Your AI copy desk for WordPress.** One click in the post editor — **Check this post** — checks the story for typos and clear grammar errors and, if you like, adds **Editor's Notes**: two paragraphs (or one, or three) written out in plain words, ready to paste into the story where each one goes — plus smaller ideas such as missing context, open questions, other perspectives, and sources. **Reader connection** says whether the story has the feeling you want it to have, and how to bring readers closer. Works with OpenAI or Anthropic (Claude), on your own API key.
+**Your AI copy desk for WordPress.** One click in the post editor — **Check this post** — checks the story for typos and clear grammar errors and, if you like, adds **Editor's Notes**: two paragraphs (or one, or three) written out in plain words, ready to paste into the story where each one goes — plus smaller ideas such as missing context, open questions, other perspectives, and sources. **Reader connection** says whether the story has the feeling you want it to have, and how to bring readers closer. **Find videos** looks on YouTube and X for video worth placing in the story. Works with OpenAI or Anthropic (Claude), on your own API key.
 
 ## Description
 
@@ -19,7 +19,9 @@ Copydesk puts a small **Copydesk** box in the post editor's sidebar. When a writ
 - **Editor's Notes** (optional) — **paragraphs to paste** (two by default), each placed after the paragraph it belongs with and written out in plain words, ready to copy and paste, then up to five smaller suggestions folded under **More suggestions**.
 - **Reader connection** (optional, with Editor's Notes) — whether the post is cooler or hotter than the level of feeling you set for the site, why, and up to three ways to change that.
 
-The two run side by side, and each shows as soon as it's ready, so the typo list usually appears first.
+The typo check and the notes run side by side, and each shows as soon as it's ready, so the typo list usually appears first.
+
+- **Videos** (optional) — a button of its own. Click **Find videos** and Copydesk looks on YouTube and X for up to three videos that belong in the story, and says where each one goes.
 
 **The typos are marked in the post, too.** While you edit, the words each fix points to are highlighted right in the story and its headline — in the block editor, and in the classic editor's title field and its Visual and Code (Text) tabs — and each fix gets a **Show** button that selects its words, so you can type the correction straight over them. The marks are display only: they're never saved or published, and a typo you fix loses its mark as you type. The **Posts list** has a **Typos & grammar** column with each post's count (Clean, N to fix, or Error), and says when a post has been edited since its check. A post that's never been checked has a **Check** button there, which checks its typos and grammar without opening it.
 
@@ -76,16 +78,30 @@ Some sites want just the facts. Others publish commentary and essays that should
 - **Costs little.** It comes in the same request as Editor's Notes, so it adds no request of its own and needs Editor's Notes on. Untick it in Settings to turn it off.
 - **Kept with the notes.** When the post or its level changes, the box says the reading is out of date; **Write new notes** makes a new one.
 
+### Video suggestions (optional)
+
+Click **Find videos** in the Copydesk box and Copydesk has the AI search YouTube and X for video of the story: footage of the event first, then the people in the story speaking, then news reports. It suggests up to three, each with who posted it, one line on why it fits, and the paragraph to put it after.
+
+- **Every link is checked.** YouTube or X has to confirm that the video is there, and the title and the account you see come from them, not from the AI. When the AI provider lists what its search found, an address that isn't on the list is dropped first. A link that can't be confirmed is never shown.
+- **A second look.** The AI first collects more videos than it needs. Once the links are confirmed, it reads their real titles and sources, and keeps only the ones that earn a place. Three is the most, and none is a fine answer.
+- **In your readers' language.** The AI is told to suggest only videos in the story's language, spoken or in subtitles. The exception is footage that makes sense without words, such as a clip of the event itself.
+- **Watch it first.** Neither Copydesk nor the AI has watched the video; the suggestion rests on its title, its source and what the search said. **Watch** opens it on YouTube or X.
+- **Copy link** copies the address. Paste it on a line of its own and WordPress shows the video there. For a post on X, Copydesk copies the twitter.com form of the address, because that's the one WordPress turns into an embed.
+- **Dates.** A post on X shows its real date. YouTube doesn't give a video's date in the free check Copydesk uses, so none is shown: look at it when you watch.
+- **Already in the story?** A video the post already has isn't suggested again.
+- **Only when you ask.** Checking a post never searches for videos. Untick YouTube, X or both in Settings; with both off, the button is gone.
+
 ### Keeping costs predictable
 
 Copydesk uses **your** OpenAI or Anthropic API key and bills to **your** account with that provider. A check is at most two requests — one for typos, one for notes — and often fewer:
 
 - **An unchanged post is free to check again.** Its typo result is reused and its notes are kept, so nothing is sent. Edit it and check again, and only the typos are checked; click **Write new notes** when you want new notes.
 - **A per-post limit** — by default each post can be checked **3 times in any 20 minutes**, shared by everyone working on it. When it's reached, the box says when the post can be checked again and the button turns itself back on then. A typo-only re-check doesn't count toward it, and neither does a check that failed, but every check counts toward three times the limit. Set the limit (or turn it off) in Settings.
+- **Video searches are counted apart.** A click on **Find videos** costs up to $0.05 in web-search fees ($10 per 1,000 searches at both providers; the AI is asked for at least three searches and can't do more than five), plus a little for the AI. Administrators see under the videos how many searches it did and how many videos they turned up on each site. Each post gets as many searches as it gets checks, in a count of its own, and the monthly budget covers them.
 - **Long posts are cut.** Only the first 40,000 characters of a post (about 6,700 words) are sent; the box and the Posts list say when a post was only partly checked. Change it under **Longest text checked** in Settings.
 - **Your own prices.** Settings shows the price each model's costs are estimated with. If your provider charges a different price, or Copydesk doesn't know the model, enter its prices there.
 - **An optional monthly budget** stops checks once estimated spend for the month reaches it.
-- **The Costs page** shows estimated spend by day, by model, and by part (typos vs. notes), and lists the last 50 OpenAI requests: who started each, how long it waited and took, and how it ended.
+- **The Costs page** shows estimated spend by day, by model, and by part (typos, notes and video suggestions), and lists the last 50 OpenAI requests: who started each, how long it waited and took, and how it ended.
 
 ## Installation
 
@@ -127,7 +143,7 @@ It depends on the model, the Effort setting and the length of the story. The typ
 
 ### How does the check limit work?
 
-Each post can be checked a set number of times in a rolling window — 3 checks in any 20 minutes by default. The limit is per post and shared by everyone who works on it, so an editor reviewing ten posts isn't held up. Checking an unchanged post sends nothing and never counts. A re-check that keeps the post's Editor's Notes and checks typos only doesn't count, and neither does a check whose requests failed; every check, those included, counts toward three times the limit, so repeated failures still stop. **Write new notes** is a full check. Change both numbers in **Settings → Copydesk box**, or set the limit to 0 to turn it off. (Developers can adjust it per user with the `ogm_eqa_check_limit` filter.)
+Each post can be checked a set number of times in a rolling window — 3 checks in any 20 minutes by default. The limit is per post and shared by everyone who works on it, so an editor reviewing ten posts isn't held up. Checking an unchanged post sends nothing and never counts. A re-check that keeps the post's Editor's Notes and checks typos only doesn't count, and neither does a check whose requests failed; every check, those included, counts toward three times the limit, so repeated failures still stop. **Write new notes** is a full check. Change both numbers in **Settings → Copydesk box**, or set the limit to 0 to turn it off. **Find videos** has the same limit, counted separately. (Developers can adjust the two per user with the `ogm_eqa_check_limit` and `ogm_eqa_video_limit` filters.)
 
 ### What is "Max output tokens"?
 
@@ -140,6 +156,14 @@ No. Copydesk never edits your posts. It only reports suspected typos and grammar
 ### Does Reader connection push opinion or sensationalism?
 
 That's up to your site. The slider sets how much a post should move its readers, not which side it takes, and the AI is told to stay inside the story's facts at every level. At **Just the facts**, **Restrained** and **Balanced**, it says what to cool down when a post runs hot. At **Heartfelt** and **Full voice**, strong opinion is treated as the writer's voice and is never toned down; at Full voice, suggestions can sharpen it. Its suggestions are for a person to weigh; nothing changes in the post until someone edits it.
+
+### How does Find videos choose?
+
+It looks for footage of the event the story is about, then the people in it speaking, then news reports about it, with commentary last. It's told to pick videos your readers can follow, in the story's language, to stay close in time to the story, to prefer the original over a copy, and to return nothing rather than something that's only on the same topic. It doesn't favor or avoid a side. These are the AI's judgments, made from titles, sources and search results, so watch a video before you use it.
+
+### Find videos says it needs a model that can search the web
+
+The AI provider does the searching, and some models can't. Choose the **recommended** model in **Copydesk → Settings**, then try again. If a Claude model is refused, check that web search is turned on for your organization in the Claude Console.
 
 ### I don't see the Typos & grammar column on the Posts list.
 
@@ -206,7 +230,9 @@ No. Checks run when someone clicks. Copydesk uses Action Scheduler (if another p
 
 ### Where is my data sent?
 
-For the typo check, the post title and body (with shortcodes, blockquotes, and HTML removed) and today's date are sent to the API of the provider you selected — OpenAI or Anthropic. For Editor's Notes, the title and body are sent the same way **except that quoted passages (blockquotes and embedded posts) are included and linked words are marked as links**, because whether a story already quotes a response or links a source is exactly what the notes need to judge. Link addresses (URLs) are never sent, and a line that is only a web address — an embedded video or post — is left out of the typo check and reaches Editor's Notes only as the name of the site it's from. An address typed into a sentence is sent as part of the text. Password-protected posts are never sent. Nothing else leaves your site.
+For the typo check, the post title and body (with shortcodes, blockquotes, and HTML removed) and today's date are sent to the API of the provider you selected — OpenAI or Anthropic. For Editor's Notes, the title and body are sent the same way **except that quoted passages (blockquotes and embedded posts) are included and linked words are marked as links**, because whether a story already quotes a response or links a source is exactly what the notes need to judge. Link addresses (URLs) are never sent, and a line that is only a web address — an embedded video or post — is left out of the typo check and reaches Editor's Notes only as the name of the site it's from. An address typed into a sentence is sent as part of the text. Password-protected posts are never sent. Nothing else leaves your site in a check.
+
+**Find videos** sends the title, the numbered paragraphs, today's date and the publish date to the same provider, which searches the web (youtube.com and x.com only) with words it takes from the story. Your server then asks YouTube (`youtube.com/oembed`) and X (`publish.x.com/oembed`) about each address found; those requests carry the video's address and nothing about your story. Nothing is sent until someone clicks the button.
 
 With OpenAI, requests run in OpenAI's background mode, which means OpenAI keeps each request and its reply until Copydesk collects the result. Copydesk has always used the Responses API's default storage setting, so this isn't new retention. If your account or model doesn't accept background requests, Copydesk sends ordinary ones instead.
 
@@ -220,6 +246,32 @@ With OpenAI, requests run in OpenAI's background mode, which means OpenAI keeps 
 6. The Posts list's Typos & grammar column, with Check on a post never checked.
 
 ## Changelog
+
+### 2.13.2
+**Find videos looks harder, and in your readers' language.**
+- **Only videos your readers can follow.** A video in another language is left out, unless it's footage that makes sense without words. Before, a news report in another language could be suggested because it covered the right event.
+- **At least three searches a click:** the event on YouTube, the event on X, and the people in the story. Before, the AI could stop after one. A click now usually costs 3 to 5 cents; the $0.05 ceiling on search fees is the same.
+- **Administrators see** how many searches were done and how many videos turned up on each site.
+
+### 2.13.1
+**Fixes for Find videos, from a review before its release.**
+- **A post that gets a password or goes to the trash while its search is running isn't sent to the AI again.** The search ends with a message that says why.
+- **The monthly budget is checked again before the second look.** If the search used up the last of it, you get the search's own first three videos.
+- **An address the AI made up is caught more often.** Copydesk asks OpenAI for the list of what the search found when it collects the result, and an address the AI only typed into a search no longer counts as found.
+- **The limit has its own line,** so **Copy link** no longer replaces the message that says when you can search again.
+- **Copy link** says "Copied" on the button and also answers while a search is running, including when the copy fails.
+- **Two people clicking Find videos at the same moment** both get the result. Before, one of them was told the search had expired.
+- **Keyboard focus** is no longer lost when the limit stops a search, or after **Search with the saved version anyway**.
+- **Costs with Claude** include the input it reports as cached.
+
+### 2.13.0
+**Copydesk can suggest videos.** A new **Find videos** button in the post's Copydesk box looks on YouTube and X for video that belongs in the story.
+- **Up to three suggestions,** each with its title, who posted it, one line on why it fits, and the paragraph to put it after. **Watch** opens it; **Copy link** copies an address that WordPress turns into an embed.
+- **Every link is checked.** YouTube or X has to confirm a video before you see it, and its title and source come from them, not from the AI. The AI then takes a second look at what's real and keeps only the best. If nothing belongs in the story, it says so.
+- **Nothing runs until you click.** Checks never search. A click costs up to $0.05 in web-search fees, plus a little for the AI. The Costs page lists it separately, and the monthly budget covers it.
+- **Its own limit,** the same size as the check limit, so searching doesn't use up a post's checks.
+- **On for new and existing sites.** Turn YouTube, X or both off under **Video suggestions** in Settings.
+- Copydesk hasn't watched the videos. Watch each one before you use it.
 
 ### 2.12.5
 - **New look.** The Settings and Costs pages have the new Copydesk logo, an owl with an open caret for a beak, and its greens on the tabs, buttons and focus rings. The admin menu shows the new owl, and in the post editor the paragraphs to add are marked in the new green. Checks and prompts are unchanged, and so are your site's pages.
@@ -592,6 +644,15 @@ Security & cost hardening:
 - Structured-output typo scanning via the OpenAI Responses API; admin page, meta box, and Posts list column.
 
 ## Upgrade Notice
+
+### 2.13.2
+Find videos suggests only videos your readers can follow, and searches at least three times a click. New since 2.12.5: the Find videos button, which suggests up to three videos from YouTube and X, each link checked. Nothing is searched until someone clicks. A click costs up to $0.05 in web-search fees plus a little for the AI. Turn it off under Video suggestions in Settings.
+
+### 2.13.1
+New since 2.12.5: a Find videos button in the post's Copydesk box suggests up to three videos from YouTube and X, each link checked. Nothing is searched until someone clicks. A click costs up to $0.05 in web-search fees plus a little for the AI. Turn it off under Video suggestions in Settings.
+
+### 2.13.0
+New: a Find videos button in the post's Copydesk box suggests up to three videos from YouTube and X, each link checked. Nothing is searched until someone clicks. A click costs up to $0.05 in web-search fees plus a little for the AI. Turn it off under Video suggestions in Settings.
 
 ### 2.12.5
 A new logo and colours on Copydesk's admin pages. Nothing else changes.

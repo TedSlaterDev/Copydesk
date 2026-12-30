@@ -158,13 +158,13 @@ cd_get_reply(200, running('resp_new'));
 $r = check_part('typos', 7, str_repeat('e', 32));
 check(count($GLOBALS['cd_http_log']) === $n && $r['payload']['data']['pending'] === true && meta(7, '_ogm_eqa_typos_run') === ['id' => str_repeat('e', 32), 'done' => true], 'same content, raced part: waits on the running job, its own run closed');
 // A cancel that finds the job already finished: every caller claims the job first, so this is the only record of it.
-check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 0, 'output_tokens' => 0, 'reasoning_tokens' => 0, 'status' => '', 'tier' => ''], 'cancel with no reply: no usage');
+check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 0, 'output_tokens' => 0, 'reasoning_tokens' => 0, 'searches' => 0, 'status' => '', 'tier' => ''], 'cancel with no reply: no usage');
 cd_http_reply(200, ['service_tier' => 'default'] + oai_done('{"issues":[]}', 'x', 5, 5));
-check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 5, 'output_tokens' => 5, 'reasoning_tokens' => 0, 'status' => 'completed', 'tier' => 'default'], 'cancel of an already-finished job: its usage is reported (2.1.1: the caller claimed the job, so no one else will record it)');
+check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 5, 'output_tokens' => 5, 'reasoning_tokens' => 0, 'searches' => 0, 'status' => 'completed', 'tier' => 'default'], 'cancel of an already-finished job: its usage is reported (2.1.1: the caller claimed the job, so no one else will record it)');
 cd_http_reply(200, ['id' => 'x', 'status' => 'cancelled', 'service_tier' => 'auto', 'usage' => ['input_tokens' => 7, 'output_tokens' => 9303, 'output_tokens_details' => ['reasoning_tokens' => 9303]]]);
-check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 7, 'output_tokens' => 9303, 'reasoning_tokens' => 9303, 'status' => 'cancelled', 'tier' => 'auto'], 'cancel (2.6.2): status, tier and thinking tokens reported for the request log');
+check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 7, 'output_tokens' => 9303, 'reasoning_tokens' => 9303, 'searches' => 0, 'status' => 'cancelled', 'tier' => 'auto'], 'cancel (2.6.2): status, tier and thinking tokens reported for the request log');
 cd_http_reply(200, ['id' => 'x', 'status' => 'in_progress', 'service_tier' => 'auto', 'usage' => ['input_tokens' => 7, 'output_tokens' => 3]]);
-check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 0, 'output_tokens' => 0, 'reasoning_tokens' => 0, 'status' => 'in_progress', 'tier' => 'auto'], 'cancel still in progress: no usage counted yet');
+check(cd_call('openai_cancel', 'k', 'x') === ['input_tokens' => 0, 'output_tokens' => 0, 'reasoning_tokens' => 0, 'searches' => 0, 'status' => 'in_progress', 'tier' => 'auto'], 'cancel still in progress: no usage counted yet');
 
 /* --- outcomes: truncated / failed / lost / too slow / check failed --- */
 function started_job($id = 'resp_1', $age = 0) {

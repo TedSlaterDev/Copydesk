@@ -122,6 +122,20 @@ function makeBox(opts) {
     s.badgeEl = new El('ogm-eqa-section-badge'); s.map['.ogm-eqa-section-badge'] = s.badgeEl; // 2.6.0: the pill in the title
     s.bodyEl.htmlVal = '<p class="ogm-eqa-empty">Not checked yet.</p>';
     s.map['.ogm-eqa-section-status'] = s.statusEl; s.map['.ogm-eqa-section-body'] = s.bodyEl; s.map['.ogm-eqa-section-done'] = s.doneEl;
+    s.statusEl.parent = s;
+    if (p === 'videos') { // 2.13.0: its own button, spinner and held row
+      s.btn = new El('ogm-eqa-find-videos', opts.videosRetry ? { 'data-retry-in': String(opts.videosRetry) } : {});
+      if (opts.videosRetry) s.btn.props.disabled = true;
+      s.spin = new El('spinner'); s.heldRow = new El('ogm-eqa-videos-anyway-row'); s.heldRow.props.hidden = true;
+      s.held = new El('ogm-eqa-videos-anyway'); s.btn.parent = s; s.held.parent = s;
+      s.lim = new El('ogm-eqa-videos-limit'); s.lim.props.hidden = !opts.videosRetry;
+      s.map['.ogm-eqa-videos-limit'] = s.lim; s.heldRow.map['.ogm-eqa-videos-anyway'] = s.held;
+      // As in a browser: focus on something that goes off or away falls to the page.
+      for (const el of [s.btn, s.held, s.lim]) el.focus = function () { if (!this.props.disabled && !this.props.hidden) DOC.activeElement = this; };
+      const drop = (el, key, holder) => { const set = holder.prop.bind(holder); holder.prop = function (k, v) { const r = set(k, v); if (k === key && v && DOC.activeElement === el) DOC.activeElement = DOC.body; return r; }; };
+      drop(s.btn, 'disabled', s.btn); drop(s.held, 'hidden', s.heldRow); drop(s.lim, 'hidden', s.lim);
+      s.map['.ogm-eqa-find-videos'] = s.btn; s.map['.spinner'] = s.spin; s.map['.ogm-eqa-videos-anyway-row'] = s.heldRow;
+    }
     secs[p] = s;
     box.map['.ogm-eqa-section[data-part="' + p + '"]'] = s;
   }
@@ -1215,6 +1229,125 @@ const WORKING_N = 'Writing notes… this can take up to a minute.';
   await e.run(700);
   bs = bar(e);
   check(bs.hidden === false && bs.active && !bs.done, 'bar: a second check right after → the first one\'s hide doesn\'t take the bar away', bs);
+
+  /* ---- 2.13.0: Find videos ---- */
+  const V = ['typos', 'videos', 'notes'];
+  const vstate = (o) => ({ done: { success: true, data: Object.assign({ pending: false, status: 'done', count: 2, badge: '', html: '<ul>two</ul>', text: 'Videos: 2 suggestions.', limit: { limited: false } }, o || {}) } });
+  const vpoll = (o) => ({ done: { success: true, data: { videos: vstate(o).done.data } } });
+  const VSTART = { done: { success: true, data: { check_id: 'v1' } } };
+  const press = async (env, el) => { env.handlers['click .ogm-eqa-find-videos, .ogm-eqa-videos-anyway'].call(el, { preventDefault() {} }); await new Promise((r) => setImmediate(r)); };
+  const VE = (replies, opts, win, extra) => { const env = makeEnv(replies, Object.assign({ parts: V }, opts), win, extra); env.v = env.page.secs.videos; return env; };
+
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [vstate({ pending: true })], ogm_eqa_check_status: [vpoll({ pending: true }), { xhr: { status: 503 } }, vpoll()] });
+  check(e.calls.length === 0 && !e.v.btn.props.disabled, 'videos: nothing is sent until the click');
+  await press(e, e.v.btn);
+  check(e.posts().join() === 'ogm_eqa_find_videos,ogm_eqa_check_videos' && e.calls[1].check_id === 'v1', 'videos: the start, then the search with its id', e.posts());
+  check(e.v.btn.props.disabled && e.v.spin.cls.has('is-active') && /You can keep writing/.test(e.v.statusEl.text()), 'videos: working');
+  check(!e.page.btn.props.disabled && e.page.spin.props.hidden === true, 'videos: Check this post stays on, no bar');
+  await press(e, e.v.btn);
+  check(e.calls.length === 2, 'videos: a second click does nothing');
+  await e.run(9100);
+  check(e.calls.slice(2).length === 3 && e.calls.slice(2).every((c) => c.action === 'ogm_eqa_check_status' && c.part === 'videos'), 'videos: free status checks, one that failed repeated', e.posts());
+  check(e.v.bodyEl.htmlVal === '<ul>two</ul>' && e.v.doneEl.text() === 'Videos: 2 suggestions.' && e.v.statusEl.text() === '' && !e.v.btn.props.disabled && !e.v.spin.cls.has('is-active'), 'videos: shown, announced, ready again');
+  await e.run(20000);
+  check(e.calls.length === 5, 'videos: no more status checks once it’s done');
+
+  // At the same time as a check: neither touches the other's words or button.
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [{ hold: true }], ogm_eqa_check: [START({ typos: 'run', notes: 'off' })], ogm_eqa_check_typos: [TYPOS] });
+  await press(e, e.v.btn);
+  await e.click();
+  check(/You can keep writing/.test(e.v.statusEl.text()) && e.v.btn.props.disabled, 'videos: a check meanwhile leaves the search’s line alone', e.v.statusEl.texts);
+  await e.release('ogm_eqa_check_videos', { xhr: { status: 500 } });
+  check(e.v.statusEl.cls.has('is-error') && /Could not reach the server/.test(e.v.statusEl.text()) && !e.page.btn.props.disabled, 'videos: a failure is said in its own section');
+
+  // The limit, now or from the page's start.
+  e = VE({ ogm_eqa_find_videos: [{ xhr: { status: 429, responseJSON: { success: false, data: { limited: true, message: 'You can search again at 2:32 pm.', retry_in: 60 } } } }] });
+  await press(e, e.v.btn);
+  check(e.v.btn.props.disabled && e.v.lim.text() === 'You can search again at 2:32 pm.' && e.v.lim.props.hidden === false && e.v.statusEl.text() === '' && !e.page.btn.props.disabled && e.page.limit.props.hidden === true, 'videos: at the limit — only this button, and why');
+  await e.run(61000);
+  check(!e.v.btn.props.disabled && e.v.lim.props.hidden === true, 'videos: back on at the retry time');
+  e = VE({}, { videosRetry: 30 });
+  await e.run(29000);
+  check(e.v.btn.props.disabled === true, 'videos: a page opened at the limit…');
+  await e.run(1500);
+  check(e.v.btn.props.disabled === false, 'videos: …gets the button back too');
+
+  // A host kill, someone else's search, a reload mid-search.
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [{ xhr: { status: 502 } }], ogm_eqa_release_lock: [{ done: { success: true } }] });
+  await press(e, e.v.btn);
+  check(e.calls[2].action === 'ogm_eqa_release_lock' && e.calls[2].kind === 'videos' && e.calls[2].check_id === 'v1' && /server stopped this request/.test(e.v.statusEl.text()), 'videos: a host kill frees the lock', e.posts());
+  e = VE({ ogm_eqa_find_videos: [{ done: { success: true, data: { check_id: '', videos: { pending: true } } } }], ogm_eqa_check_status: [vpoll()] });
+  await press(e, e.v.btn);
+  await e.run(3100);
+  check(e.posts().join() === 'ogm_eqa_find_videos,ogm_eqa_check_status' && e.v.bodyEl.htmlVal === '<ul>two</ul>', 'videos: joins a search already running', e.posts());
+  e = VE({ ogm_eqa_check_status: [vpoll({ pending: true }), vpoll()] }, { pending: ['videos'] });
+  await e.run(3100);
+  check(e.v.bodyEl.htmlVal === '<ul>two</ul>' && !e.page.btn.props.disabled && e.page.spin.props.hidden === true, 'videos: a reload mid-search picks it up, without the check’s bar');
+
+  // Unsaved edits: held, then either way out.
+  const vcl = { title: 'T', content: 'Saved' };
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [vstate()] }, {}, undefined, { classic: vcl });
+  vcl.content = 'Edited';
+  await press(e, e.v.btn);
+  check(e.calls.length === 0 && e.v.heldRow.props.hidden === false && /aren’t saved/.test(e.v.statusEl.text()) && e.page.anywayRow.props.hidden === true, 'videos: held for unsaved edits');
+  await press(e, e.v.held);
+  check(e.calls.length === 2 && e.v.heldRow.props.hidden === true && e.v.bodyEl.htmlVal === '<ul>two</ul>', 'videos: or searched with the saved version');
+
+  // Copy link.
+  const copied = [];
+  e = VE({}, {}, undefined, { navigator: { clipboard: { writeText: (t) => { copied.push(t); return { then(ok) { ok(); } }; } } } });
+  const lk = new El('ogm-eqa-copy-link', { 'data-link': 'https://twitter.com/a/status/1', 'data-after': '4' });
+  lk.parent = e.v;
+  e.handlers['click .ogm-eqa-copy-link'].call(lk, { preventDefault() {} });
+  check(copied[0] === 'https://twitter.com/a/status/1' && /on a line of its own after paragraph 4/.test(e.v.statusEl.text()), 'videos: Copy link, and where it goes', e.v.statusEl.text());
+
+  // 2.13.1, the review: Copy link, two clicks at once, focus.
+  {
+  const clip = (ok) => ({ navigator: { clipboard: { writeText: () => ({ then(y, n) { (ok ? y : n)(); } }) } } });
+  const link = (env) => { const b = new El('ogm-eqa-copy-link', { 'data-link': 'https://youtu.be/x', 'data-after': '4' }); b.label = new El('ogm-eqa-copy-label'); b.map['.ogm-eqa-copy-label'] = b.label; b.parent = env.v; return b; };
+  const copy = (env, b) => env.handlers['click .ogm-eqa-copy-link'].call(b, { preventDefault() {} });
+  const LIM = { limited: true, message: 'You can search again at 4:31 pm.', retry_in: 60 };
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [vstate({ limit: LIM })] }, {}, undefined, clip(true));
+  await press(e, e.v.btn);
+  let cb = link(e);
+  copy(e, cb);
+  check(e.v.btn.props.disabled && e.v.lim.text() === LIM.message && e.v.lim.props.hidden === false && /^Link copied/.test(e.v.statusEl.text()), 'videos: Copy link leaves the limit’s own line alone', [e.v.lim.text(), e.v.statusEl.text()]);
+  check(cb.label.text() === 'Copied', 'videos: the button itself says Copied');
+  await e.run(61000);
+  check(cb.label.text() === 'Copy link' && !e.v.btn.props.disabled && e.v.lim.props.hidden === true && /^Link copied/.test(e.v.statusEl.text()), 'videos: then back to Copy link; the limit’s end takes only its own line');
+  for (const ok of [true, false]) {
+    e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [{ hold: true }] }, {}, undefined, Object.assign(clip(ok), { doc: { createElement() { throw new Error('no'); } } }));
+    await press(e, e.v.btn);
+    cb = link(e);
+    copy(e, cb);
+    check((ok ? /^Link copied/ : /^Couldn’t copy it\. The link is https:\/\/youtu\.be\/x/).test(e.v.statusEl.text()) && /Still searching…$/.test(e.v.statusEl.text()), 'videos: Copy link during a search says what happened, copied or not', e.v.statusEl.text());
+  }
+  const EXPIRED = { xhr: { status: 409, responseJSON: { success: false, data: { message: 'This search has expired — click Find videos again.' } } } };
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [EXPIRED], ogm_eqa_check_status: [vpoll({ html: 'old' }), vpoll({ pending: true }), vpoll()] });
+  await press(e, e.v.btn);
+  await e.run(9100);
+  check(e.v.bodyEl.htmlVal === '<ul>two</ul>' && e.v.statusEl.text() === '' && !e.v.statusEl.cls.has('is-error') && !e.v.btn.props.disabled, 'videos: two people click at once — the first waits for the other’s search', [e.v.bodyEl.htmlVal, e.v.statusEl.texts]);
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [EXPIRED], ogm_eqa_check_status: [vpoll(), vpoll()] });
+  await press(e, e.v.btn);
+  await e.run(30000);
+  check(e.calls.length === 4 && !e.v.btn.props.disabled, 'videos: …and stops asking if there is none', e.posts());
+
+  const BODY = { body: {} };
+  e = VE({ ogm_eqa_find_videos: [{ xhr: { status: 429, responseJSON: { success: false, data: LIM } } }] }, {}, undefined, { doc: { body: BODY.body } });
+  DOC.activeElement = e.v.btn;
+  await press(e, e.v.btn);
+  check(DOC.activeElement === e.v.lim, 'videos: refused by the limit — focus goes to the line that says why', DOC.activeElement === DOC.body ? 'body' : 'other');
+  DOC.activeElement = e.v.lim;
+  await e.run(61000);
+  check(DOC.activeElement === e.v.btn, 'videos: and back to the button when it’s on again');
+  const vc2 = { title: 'T', content: 'Saved' };
+  e = VE({ ogm_eqa_find_videos: [VSTART], ogm_eqa_check_videos: [vstate()] }, {}, undefined, { classic: vc2, doc: { body: {} } });
+  vc2.content = 'Edited';
+  await press(e, e.v.btn);
+  DOC.activeElement = e.v.held;
+  await press(e, e.v.held);
+  check(DOC.activeElement === e.v.btn, 'videos: Search with the saved version anyway — focus comes back to Find videos', DOC.activeElement === DOC.body ? 'body' : 'other');
+  }
 
   console.log('admin_js_test: ' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);

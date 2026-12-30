@@ -120,7 +120,7 @@ setOpt('cd_e2e_delay_scan', 1); setOpt('cd_e2e_delay_notes', 4);
 setOpt('cd_e2e_issues', [{ location: 'BODY', type: 'spelling', bad: 'teh fee', good: 'the fee' }]);
 newBody();
 await openEditor(POST);
-const load = await page.evaluate((b) => { const bx = document.querySelector(b); return { spinner: !!bx.querySelector('.spinner'), usual: bx.getAttribute('data-usual'), hidden: bx.querySelector('.ogm-eqa-progress').hidden }; }, box);
+const load = await page.evaluate((b) => { const bx = document.querySelector(b); return { spinner: [...bx.querySelectorAll('.spinner')].some((s) => !s.closest('.ogm-eqa-section-videos')), usual: bx.getAttribute('data-usual'), hidden: bx.querySelector('.ogm-eqa-progress').hidden }; }, box);
 check(!load.spinner && load.hidden && load.usual === '{"typos":null,"notes":null}', 'load: no spinner; the bar hidden; no usual times yet', load);
 let s = await clickAndWatch();
 let run = s.filter((x) => x.active);

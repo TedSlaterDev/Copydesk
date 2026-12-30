@@ -296,6 +296,7 @@ body.admin-color-midnight .ogm-eqa-box .ogm-eqa-progress-fill { background: var(
 .ogm-eqa-box .ogm-eqa-status.is-error,
 .ogm-eqa-box .ogm-eqa-section-status.is-error { color: #b32d2e; font-style: normal; }
 .ogm-eqa-box .ogm-eqa-limit,
+.ogm-eqa-box .ogm-eqa-videos-limit,
 .ogm-eqa-box .ogm-eqa-stale {
 	margin: .4rem 0 .6rem;
 	padding: .45rem .6rem;
@@ -305,7 +306,8 @@ body.admin-color-midnight .ogm-eqa-box .ogm-eqa-progress-fill { background: var(
 	border: 1px solid #f0e2a8;
 	border-radius: 8px;
 }
-.ogm-eqa-box .ogm-eqa-limit[hidden] { display: none; }
+.ogm-eqa-box .ogm-eqa-limit[hidden],
+.ogm-eqa-box .ogm-eqa-videos-limit[hidden] { display: none; }
 /* 2.8.0: a click held for unsaved edits — the way past it. */
 .ogm-eqa-box .ogm-eqa-anyway-row { margin: -.1rem 0 .5rem; }
 .ogm-eqa-box .ogm-eqa-anyway-row[hidden] { display: none; }
@@ -463,6 +465,21 @@ li.ogm-eqa-idea             { border-left-color: #BA681D; } .ogm-eqa-idea .ogm-e
 .ogm-eqa-box ul.ogm-eqa-ideas li.ogm-eqa-idea:last-child { margin-bottom: .2rem; }
 .ogm-eqa-box .ogm-eqa-section-connection .ogm-eqa-new-notes-row { margin: 0 0 .7rem; }
 .ogm-eqa-box .ogm-eqa-ideas + .ogm-eqa-foot { margin-top: .9rem; }
+/* 2.13.0: Videos — its own button row, then each video: title, source, why, where, and its two buttons. */
+.ogm-eqa-box .ogm-eqa-videos-row { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .45rem; margin: 0 0 .6rem; }
+.ogm-eqa-box .ogm-eqa-videos-row .ogm-eqa-videos-hint { font-size: 12px; line-height: 1.4; }
+.ogm-eqa-box .ogm-eqa-videos-row .spinner { float: none; margin: 0; display: none; }
+.ogm-eqa-box .ogm-eqa-videos-row .spinner.is-active { display: inline-block; }
+.ogm-eqa-box .ogm-eqa-videos-anyway-row { margin: -.1rem 0 .5rem; }
+.ogm-eqa-box .ogm-eqa-videos-anyway-row[hidden] { display: none; }
+.ogm-eqa-box .ogm-eqa-videos-anyway-row .button-link { font-size: 12px; }
+.ogm-eqa-box .ogm-eqa-videos-none { margin: 0; line-height: 1.45; }
+li.ogm-eqa-video            { border-left-color: #153933; } .ogm-eqa-video .ogm-eqa-note-type            { color: #153933; }
+.ogm-eqa-video .ogm-eqa-note-text { font-weight: 600; }
+.ogm-eqa-video-by { margin-top: .1rem; font-size: 12px; color: #646970; overflow-wrap: anywhere; }
+.ogm-eqa-video-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .45rem; margin-top: .35rem; }
+.ogm-eqa-box ul.ogm-eqa-videos li.ogm-eqa-video:last-child { margin-bottom: .2rem; }
+.ogm-eqa-box .ogm-eqa-videos + .ogm-eqa-foot { margin-top: .9rem; }
 /* 2.2.0: paragraphs to add — the brand's green (2.12.5: the new kit's). */
 li.ogm-eqa-add              { border-left-color: #206254; } .ogm-eqa-add .ogm-eqa-note-type              { color: #206254; }
 .ogm-eqa-add .ogm-eqa-note-text { font-weight: 600; }

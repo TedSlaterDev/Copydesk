@@ -44,6 +44,12 @@
  * line). The log records the level the prompt names. Option
  * cd_e2e_level_delay: seconds a save of the box's level menu takes;
  * cd_e2e_level_fail: the save fails.
+ *
+ * Videos (2.13.0): the search's reply lists four (one not among what it
+ * found), then the second look chooses — option cd_e2e_picks replaces its
+ * choice. YouTube's and X's oEmbed addresses are answered here too; every
+ * one is logged as kind 'oembed'. Option cd_e2e_nosearch: the model can't
+ * search the web.
  */
 add_filter('pre_http_request', function ($pre, $args, $url) {
     // "Refresh models": a realistic list for each provider (Anthropic's with
@@ -64,6 +70,17 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
             return $m;
         }, $ids);
         return ['headers' => [], 'body' => wp_json_encode(['data' => $data]), 'response' => ['code' => 200, 'message' => 'OK'], 'cookies' => [], 'filename' => null];
+    }
+
+    if (strpos($url, 'https://www.youtube.com/oembed') === 0 || strpos($url, 'https://publish.x.com/oembed') === 0) {
+        parse_str((string) wp_parse_url($url, PHP_URL_QUERY), $q);
+        file_put_contents(WP_CONTENT_DIR . '/cd-e2e-calls.jsonl', wp_json_encode(['kind' => 'oembed', 'url' => (string) ($q['url'] ?? '')]) . "\n", FILE_APPEND | LOCK_EX);
+        $known = [
+            'https://www.youtube.com/watch?v=e2eVideo001' => ['title' => 'Full council meeting: downtown parking fee vote', 'author_name' => 'City Channel 5'],
+            'https://www.youtube.com/watch?v=e2eVideo002' => ['title' => 'Shop owners <b>speak out</b> on parking & the downtown they say it will empty, one storefront at a time', 'author_name' => 'Main Street Business Association'],
+            'https://x.com/i/status/2130696426107662705' => ['url' => 'https://x.com/CityNewsDesk/status/2130696426107662705', 'author_name' => 'City News Desk', 'html' => '<blockquote class="twitter-tweet"><p lang="en" dir="ltr">Mayor Jane Doe after the vote: &quot;This is long overdue.&quot; <a href="https://t.co/a">pic.twitter.com/a</a></p>&mdash; City News Desk (@CityNewsDesk)</blockquote>'],
+        ][(string) ($q['url'] ?? '')] ?? null;
+        return ['headers' => [], 'body' => $known ? wp_json_encode($known) : 'Not Found', 'response' => ['code' => $known ? 200 : 404, 'message' => ''], 'cookies' => [], 'filename' => null];
     }
 
     $openai    = strpos($url, 'https://api.openai.com/v1/responses') === 0;
@@ -98,13 +115,16 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
     $is_notes = $openai
         ? (($req['text']['format']['name'] ?? '') === 'editor_notes')
         : isset($req['output_config']['format']['schema']['properties']['notes']);
+    $name     = (string) ($req['text']['format']['name'] ?? '');
+    $vkind    = ['video_search' => 'videos', 'video_picks' => 'picks'][$name] ?? '';
     $schema   = $openai ? ($req['text']['format']['schema'] ?? []) : ($req['output_config']['format']['schema'] ?? []);
     $wording  = $is_notes && isset($schema['properties']['notes']['items']['properties']['wording']);
     $grow     = $is_notes && isset($schema['properties']['add']);
     $add_wording = $grow && isset($schema['properties']['add']['items']['properties']['wording']);
     $system   = (string) ($openai ? ($req['instructions'] ?? '') : ($req['system'] ?? ''));
     $log([
-        'kind'    => $is_notes ? 'notes' : 'scan',
+        'kind'    => $vkind ?: ($is_notes ? 'notes' : 'scan'),
+        'tools'   => $req['tools'] ?? null,
         'background' => !empty($req['background']),
         'url'     => $url,
         'model'   => $req['model'] ?? '',
@@ -129,7 +149,7 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
         'tk_rule'        => strpos($system, 'Text in the form [TK: …] is a placeholder') !== false,
     ]);
 
-    $kind = $is_notes ? 'notes' : 'scan';
+    $kind = $vkind ?: ($is_notes ? 'notes' : 'scan');
     $mode = (string) get_option('cd_e2e_mode_' . $kind, '') ?: get_option('cd_e2e_mode', 'ok');
     $delay = (float) get_option('cd_e2e_delay_' . $kind, 0);
     if ($delay > 0 && empty($req['background'])) usleep((int) ($delay * 1000000));
@@ -190,11 +210,26 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
         ]];
     }
     $usage = ['input_tokens' => 1800, 'output_tokens' => $is_notes ? 420 : 30];
+    $searches = [];
+    if ($vkind === 'videos') {
+        if (get_option('cd_e2e_nosearch')) return $reply(400, ['error' => ['message' => "Hosted tool 'web_search' is not supported with this model.", 'type' => 'invalid_request_error']]);
+        $v = function ($u, $p) { return ['url' => $u, 'title' => 'As the search saw it', 'shows' => 'The council votes on the fee.', 'published' => 'December 16, 2026', 'paragraph' => $p]; };
+        $payload = ['videos' => $mode === 'none' ? [] : [$v('https://www.youtube.com/watch?v=e2eVideo001', 1), $v('https://x.com/i/status/2130696426107662705', 3), $v('https://youtu.be/e2eVideo002', 4), $v('https://www.youtube.com/watch?v=e2eInvented', 2)]];
+        $src = array_map(function ($u) { return ['type' => 'url', 'url' => $u]; }, ['https://www.youtube.com/watch?v=e2eVideo001', 'https://x.com/CityNewsDesk/status/2130696426107662705', 'https://www.youtube.com/watch?v=e2eVideo002']);
+        foreach ([0, 1, 2] as $i) $searches[] = ['type' => 'web_search_call', 'id' => 'ws_' . $i, 'status' => 'completed', 'action' => ['type' => 'search', 'queries' => ['q'], 'sources' => $src]];
+        $usage = ['input_tokens' => 14000, 'output_tokens' => 1200];
+    } elseif ($vkind === 'picks') {
+        $payload = ['picks' => get_option('cd_e2e_picks') ?: [
+            ['n' => 1, 'paragraph' => 1, 'why' => 'Shows the 5-2 vote the story opens with.'],
+            ['n' => 2, 'paragraph' => 3, 'why' => 'Has the mayor saying the quoted line herself.'],
+            ['n' => 3, 'paragraph' => 4, 'why' => 'Puts faces to the business owners who fought the fee.'],
+        ]];
+    }
 
     if ($openai) {
         $final = $mode === 'truncate'
             ? ['status' => 'incomplete', 'incomplete_details' => ['reason' => 'max_output_tokens'], 'output' => [], 'usage' => ['input_tokens' => 1800, 'output_tokens' => 4000]]
-            : ['status' => 'completed', 'output' => [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => wp_json_encode($payload)]]]], 'usage' => $usage];
+            : ['status' => 'completed', 'output' => array_merge($searches, [['type' => 'message', 'content' => [['type' => 'output_text', 'text' => wp_json_encode($payload)]]]]), 'usage' => $usage];
         if (!empty($req['background'])) {
             $id   = 'resp_bg_' . substr(md5(uniqid('', true)), 0, 10);
             update_option('cd_e2e_job_' . md5($id), ['t' => microtime(true), 'reply' => ['id' => $id] + $final], false);
